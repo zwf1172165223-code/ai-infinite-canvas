@@ -217,12 +217,14 @@ export async function generateImage({ profile: p, model, refs, text, ratio, size
     throw new Error('接口未返回图片');
   }
   const parts = [];
-  refs.forEach((r, i) => {
-    const d = splitDataUrl(r.dataUrl);
-    if (!d) return;
+  for (let i = 0; i < refs.length; i++) {
+    const r = refs[i];
+    const dataUrl = r.dataUrl?.startsWith('data:') ? r.dataUrl : await urlToDataUrl(r.dataUrl);
+    const d = splitDataUrl(dataUrl);
+    if (!d) continue;
     parts.push({ text: `参考图${i + 1}（用途：${r.role}）：` });
     parts.push({ inlineData: d });
-  });
+  }
   parts.push({ text });
   const j = await geminiCall(p, model, {
     contents: [{ role: 'user', parts }],
@@ -360,7 +362,8 @@ export async function generateVideo({ profile: p, model, prompt, firstFrame, rat
   // Gemini 官方 Veo：predictLongRunning -> 轮询 operation -> 下载 uri
   const instance = { prompt };
   if (firstFrame) {
-    const d = splitDataUrl(firstFrame);
+    const dataUrl = firstFrame.startsWith('data:') ? firstFrame : await urlToDataUrl(firstFrame);
+    const d = splitDataUrl(dataUrl);
     if (d) instance.image = { bytesBase64Encoded: d.data, mimeType: d.mimeType };
   }
   const r0 = await fetch(`${geminiBase(p)}/models/${model}:predictLongRunning`, {

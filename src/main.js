@@ -5,7 +5,7 @@ import {
 } from '@xyflow/react';
 import {
   MousePointer2, Hand, ImagePlus, MessageSquareText, Sparkles, LayoutGrid, Undo2, Redo2, Settings, Plus,
-  Pencil, Trash2, X, Download, KeyRound, Search, Upload, Film, RefreshCw, Loader2,
+  Pencil, Trash2, X, Download, KeyRound, Search, Upload, Film, RefreshCw, Loader2, Cloud, CloudOff,
 } from 'lucide-react';
 import { useStore, activeProfile, newProfile } from './store.js';
 import { html, nodeTypes } from './nodes.js';
@@ -29,7 +29,10 @@ function TopBar() {
   const hasKey = useStore((s) => !!activeProfile(s.settings)?.apiKey);
   const canUndo = useStore((s) => s.past.length > 0);
   const canRedo = useStore((s) => s.future.length > 0);
+  const syncStatus = useStore((s) => s.syncStatus);
+  const syncError = useStore((s) => s.syncError);
   const cur = projects.find((p) => p.id === currentId);
+  const syncLabel = { off: '云同步', syncing: '同步中…', ok: '已同步', error: '同步异常' }[syncStatus] || '云同步';
   return html`
     <div className="topbar">
       <div className="left">
@@ -44,6 +47,12 @@ function TopBar() {
       <div className="right">
         <button className="icon-btn" disabled=${!canUndo} title="撤销 (Undo) Ctrl+Z" onClick=${() => st().undo()}><${Undo2} size=${16} /></button>
         <button className="icon-btn" disabled=${!canRedo} title="重做 (Redo) Ctrl+Shift+Z" onClick=${() => st().redo()}><${Redo2} size=${16} /></button>
+        <button className=${'pill sync-pill ' + syncStatus}
+          title=${syncError || (syncStatus === 'off' ? '点击设置云同步空间口令' : '点击立即与云端同步')}
+          onClick=${() => (syncStatus === 'off' ? st().setSettingsOpen(true) : st().syncFromCloud())}>
+          ${syncStatus === 'syncing' ? html`<${Loader2} size=${14} className="spin" />` : syncStatus === 'off' ? html`<${CloudOff} size=${14} />` : html`<${Cloud} size=${14} />`}
+          ${syncLabel}
+        </button>
         <button className=${'pill' + (hasKey ? '' : ' warn')} onClick=${() => st().setSettingsOpen(true)}>
           <${Settings} size=${14} /> API 设置 ${!hasKey && html`<i className="dot" />`}
         </button>
@@ -292,11 +301,16 @@ function ChipList({ label, items, onChange, placeholder }) {
 function SettingsModal() {
   const open = useStore((s) => s.settingsOpen);
   const settings = useStore((s) => s.settings);
+  const syncKey = useStore((s) => s.syncKey);
+  const syncStatus = useStore((s) => s.syncStatus);
+  const syncError = useStore((s) => s.syncError);
   const [f, setF] = useState(settings);
   const [sel, setSel] = useState(settings.activeId);
+  const [pass, setPass] = useState(syncKey);
   const [checking, setChecking] = useState(false);
   const [checkMsg, setCheckMsg] = useState(null);
-  useEffect(() => { if (open) { setF(settings); setSel(settings.activeId); setCheckMsg(null); } }, [open]);
+  useEffect(() => { if (open) { setF(settings); setSel(settings.activeId); setPass(syncKey); setCheckMsg(null); } }, [open]);
+  useEffect(() => { if (open) setF(settings); }, [settings]);
   if (!open) return null;
   const close = () => st().setSettingsOpen(false);
   const p = f.profiles.find((x) => x.id === sel) || f.profiles[0];
@@ -337,6 +351,21 @@ function SettingsModal() {
     <div className="modal-bg" onClick=${close}>
       <div className="modal wide" onClick=${(e) => e.stopPropagation()}>
         <h3><${KeyRound} size=${16} /> API 配置中心</h3>
+        <div className="sync-box">
+          <div className="field">
+            <span><${Cloud} size=${13} style=${{ verticalAlign: '-2px', marginRight: 4 }} />云同步空间口令（多台电脑填同一个口令，自动双向同步画布、图片与 API 密钥）</span>
+            <div className="key-row">
+              <input type="password" value=${pass} placeholder="自定义口令（如 my-studio-2026，留空则仅本地保存）"
+                onChange=${(e) => setPass(e.target.value)} />
+              <button className="btn accent" disabled=${syncStatus === 'syncing'}
+                onClick=${async () => { await st().setSyncKey(pass); }}>
+                ${syncStatus === 'syncing' ? html`<${Loader2} size=${14} className="spin" /> 同步中…` : html`<${Cloud} size=${14} /> 立即同步`}
+              </button>
+            </div>
+            ${syncStatus === 'ok' && html`<div className="ok-msg">云同步已开启：画布记录、图片/视频资产与 API 密钥将自动双向同步至 Supabase。</div>`}
+            ${syncStatus === 'error' && html`<div className="err">云同步异常：${syncError}</div>`}
+          </div>
+        </div>
         <div className="cfg">
           <div className="cfg-list">
             ${f.profiles.map((x) => html`<button key=${x.id} className=${x.id === p.id ? 'on' : ''} onClick=${() => { setSel(x.id); setCheckMsg(null); }}>
@@ -382,10 +411,14 @@ function SettingsModal() {
             </div>
           </div>
         </div>
-        <p className="muted">所有配置与 Key 仅保存在本浏览器的 localStorage，请求由浏览器直接发往你填写的接口地址。若中转站不支持跨域（CORS），请求会失败。</p>
+        <p className="muted">本地数据保存在浏览器 IndexedDB / localStorage（离线可用）；填写「云同步空间口令」后将自动加密隔离并同步至你的 Supabase 项目。</p>
         <div className="row">
           <button className="btn" onClick=${close}>取消</button>
-          <button className="btn primary" onClick=${() => { st().saveSettings(f); close(); }}>保存</button>
+          <button className="btn primary" onClick=${async () => {
+            st().saveSettings(f);
+            if (pass.trim() !== syncKey) await st().setSyncKey(pass);
+            close();
+          }}>保存</button>
         </div>
       </div>
     </div>`;

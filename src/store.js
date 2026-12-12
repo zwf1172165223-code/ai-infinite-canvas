@@ -2,6 +2,9 @@ import { create } from 'zustand';
 import { get as idbGet, set as idbSet, del as idbDel } from 'idb-keyval';
 import { applyNodeChanges, applyEdgeChanges, addEdge } from '@xyflow/react';
 import { expandPrompt, generateImage, generateVideo, formatApiError } from './gemini.js';
+import {
+  getSyncPassphrase, setSyncPassphrase, getSpaceKey, dehydrateNodes, pullAllDocs, pushDoc, deleteDoc,
+} from './cloud.js';
 
 const uid = () => crypto.randomUUID().slice(0, 8);
 const HISTORY_MAX = 80;
@@ -20,30 +23,34 @@ export const newProfile = (over = {}) => ({
   textModel: '',
   ...over,
 });
+const normalizeSettings = (raw) => {
+  if (raw?.profiles?.length) {
+    const profiles = raw.profiles.map((x) => {
+      const next = { ...x };
+      if (!next.videoModels) next.videoModels = next.id === 'gemini-official' ? [...DEFAULT_VIDEO_MODELS] : [];
+      if (next.protocol === 'gemini') next.videoModels = next.videoModels.filter((m) => m !== 'veo-2.0-generate-001');
+      if (next.id === 'gemini-official') {
+        next.imageModels = [...(next.imageModels || [])];
+        if (!next.imageModels.includes('gemini-3-pro-image-preview')) next.imageModels.push('gemini-3-pro-image-preview');
+        next.videoModels = [...next.videoModels];
+        DEFAULT_VIDEO_MODELS.forEach((m) => { if (!next.videoModels.includes(m)) next.videoModels.push(m); });
+      }
+      return next;
+    });
+    return { ...raw, profiles };
+  }
+  const p = newProfile({
+    id: 'gemini-official', name: 'Google Gemini 官方', apiKey: raw?.apiKey || '',
+    imageModels: [...new Set([raw?.imageModel || 'gemini-2.5-flash-image', 'gemini-3-pro-image-preview'])],
+    textModels: [raw?.textModel || 'gemini-2.5-flash'],
+    textModel: raw?.textModel || 'gemini-2.5-flash',
+  });
+  return { profiles: [p], activeId: p.id };
+};
 const loadSettings = () => {
   let raw = {};
   try { raw = JSON.parse(localStorage.getItem('ecai-settings') || '{}'); } catch { /* ignore */ }
-  if (raw.profiles?.length) {
-    raw.profiles.forEach((x) => {
-      if (!x.videoModels) x.videoModels = x.id === 'gemini-official' ? [...DEFAULT_VIDEO_MODELS] : [];
-      if (x.protocol === 'gemini') {
-        x.videoModels = x.videoModels.filter((m) => m !== 'veo-2.0-generate-001');
-      }
-    });
-    const g = raw.profiles.find((x) => x.id === 'gemini-official');
-    if (g) {
-      if (!g.imageModels.includes('gemini-3-pro-image-preview')) g.imageModels.push('gemini-3-pro-image-preview');
-      DEFAULT_VIDEO_MODELS.forEach((m) => { if (!g.videoModels.includes(m)) g.videoModels.push(m); });
-    }
-    return raw;
-  }
-  const p = newProfile({
-    id: 'gemini-official', name: 'Google Gemini 官方', apiKey: raw.apiKey || '',
-    imageModels: [...new Set([raw.imageModel || 'gemini-2.5-flash-image', 'gemini-3-pro-image-preview'])],
-    textModels: [raw.textModel || 'gemini-2.5-flash'],
-    textModel: raw.textModel || 'gemini-2.5-flash',
-  });
-  return { profiles: [p], activeId: p.id };
+  return normalizeSettings(raw);
 };
 export const activeProfile = (s) => s.profiles.find((p) => p.id === s.activeId) || s.profiles[0];
 export const imageModelOptions = (s) =>
@@ -88,6 +95,9 @@ const DEFAULTS = {
 };
 
 let saveTimer = null;
+let cloudTimer = null;
+let cloudPending = { projectIds: new Set(), meta: false, settings: false };
+let suppressCloud = false;
 
 export const useStore = create((set, get) => ({
   ready: false,
@@ -102,15 +112,179 @@ export const useStore = create((set, get) => ({
   preview: null,
   settingsOpen: false,
   settings: loadSettings(),
+  syncKey: getSyncPassphrase(),
+  syncStatus: getSyncPassphrase() ? 'syncing' : 'off',
+  syncError: '',
+  lastSyncAt: 0,
   sidebarOpen: localStorage.getItem('ecai-sidebar') !== '0',
   setSidebarOpen(v) {
     localStorage.setItem('ecai-sidebar', v ? '1' : '0');
     set({ sidebarOpen: v });
   },
+  scheduleCloud({ projectId, meta, settings } = {}, delay = 1400) {
+    if (suppressCloud || !get().syncKey) return;
+    if (projectId) cloudPending.projectIds.add(projectId);
+    if (meta) cloudPending.meta = true;
+    if (settings) cloudPending.settings = true;
+    clearTimeout(cloudTimer);
+    cloudTimer = setTimeout(() => get().flushCloud(), delay);
+  },
+  async flushCloud() {
+    clearTimeout(cloudTimer);
+    const key = get().syncKey;
+    if (!key) return;
+    const todo = {
+      projectIds: [...cloudPending.projectIds],
+      meta: cloudPending.meta,
+      settings: cloudPending.settings,
+    };
+    cloudPending = { projectIds: new Set(), meta: false, settings: false };
+    if (!todo.projectIds.length && !todo.meta && !todo.settings) return;
+    set({ syncStatus: 'syncing', syncError: '' });
+    try {
+      const spaceKey = await getSpaceKey(key);
+      for (const pid of todo.projectIds) {
+        const local = await idbGet('p:' + pid);
+        if (!local) continue;
+        const { nodes, changed } = await dehydrateNodes(spaceKey, local.nodes || []);
+        const payload = { ...local, nodes };
+        if (changed) {
+          await idbSet('p:' + pid, payload);
+          if (get().currentId === pid) {
+            const urlMap = Object.fromEntries(nodes.map((n) => [n.id, n.data?.src]));
+            suppressCloud = true;
+            set({
+              nodes: get().nodes.map((n) => (urlMap[n.id] && n.data?.src?.startsWith('data:') ? { ...n, data: { ...n.data, src: urlMap[n.id] } } : n)),
+            });
+            suppressCloud = false;
+          }
+        }
+        const metaItem = get().projects.find((p) => p.id === pid);
+        await pushDoc(spaceKey, 'p:' + pid, payload, metaItem?.updatedAt || Date.now());
+      }
+      if (todo.meta) {
+        await pushDoc(spaceKey, 'meta', { projects: get().projects, currentId: get().currentId }, Date.now());
+      }
+      if (todo.settings) {
+        const ts = Number(localStorage.getItem('ecai-settings-ts') || Date.now());
+        await pushDoc(spaceKey, 'settings', get().settings, ts);
+      }
+      set({ syncStatus: 'ok', syncError: '', lastSyncAt: Date.now() });
+    } catch (e) {
+      console.error('[Cloud Sync Push Error]', e);
+      set({ syncStatus: 'error', syncError: e.message || '云同步上传失败' });
+    }
+  },
+  async syncFromCloud() {
+    const key = get().syncKey;
+    if (!key) {
+      set({ syncStatus: 'off', syncError: '' });
+      return;
+    }
+    set({ syncStatus: 'syncing', syncError: '' });
+    try {
+      const spaceKey = await getSpaceKey(key);
+      const docs = await pullAllDocs(spaceKey);
+      const hasCloud = Object.keys(docs).length > 0;
+
+      if (!hasCloud) {
+        await get().saveNow();
+        const s = get();
+        for (const p of s.projects) cloudPending.projectIds.add(p.id);
+        cloudPending.meta = true;
+        cloudPending.settings = true;
+        await get().flushCloud();
+        return;
+      }
+
+      const localTs = Number(localStorage.getItem('ecai-settings-ts') || 0);
+      const localHasKey = get().settings.profiles.some((x) => !!x.apiKey);
+      if (docs.settings?.payload?.profiles?.length) {
+        const cloudTs = Number(docs.settings.updated_at || 0);
+        if (cloudTs >= localTs || !localHasKey) {
+          const mergedSettings = normalizeSettings(docs.settings.payload);
+          localStorage.setItem('ecai-settings', JSON.stringify(mergedSettings));
+          localStorage.setItem('ecai-settings-ts', String(cloudTs || Date.now()));
+          set({ settings: mergedSettings });
+        } else if (localHasKey) {
+          cloudPending.settings = true;
+        }
+      } else if (localHasKey) {
+        cloudPending.settings = true;
+      }
+
+      const cloudProjects = docs.meta?.payload?.projects || [];
+      const localProjects = get().projects;
+      const isFreshLocal =
+        localProjects.length === 1 &&
+        localProjects[0].name === '未命名画布 1' &&
+        get().nodes.length === 0 &&
+        cloudProjects.length > 0;
+
+      const byId = new Map();
+      if (!isFreshLocal) {
+        for (const p of localProjects) byId.set(p.id, p);
+      }
+      for (const cp of cloudProjects) {
+        const lp = byId.get(cp.id);
+        if (!lp || (cp.updatedAt || 0) >= (lp.updatedAt || 0)) byId.set(cp.id, cp);
+      }
+      const mergedProjects = [...byId.values()];
+      if (!mergedProjects.length) {
+        mergedProjects.push({ id: uid(), name: '未命名画布 1', updatedAt: Date.now() });
+      }
+
+      let reloadCurrent = false;
+      const targetId = isFreshLocal
+        ? (docs.meta?.payload?.currentId && byId.has(docs.meta.payload.currentId) ? docs.meta.payload.currentId : mergedProjects[0].id)
+        : (byId.has(get().currentId) ? get().currentId : mergedProjects[0].id);
+
+      for (const p of mergedProjects) {
+        const cdoc = docs['p:' + p.id];
+        const lmeta = localProjects.find((x) => x.id === p.id);
+        const cloudNewer = cdoc && (!lmeta || Number(cdoc.updated_at || 0) >= Number(lmeta.updatedAt || 0) || isFreshLocal);
+        if (cloudNewer) {
+          await idbSet('p:' + p.id, cdoc.payload);
+          if (p.id === targetId) reloadCurrent = true;
+        } else if (lmeta) {
+          cloudPending.projectIds.add(p.id);
+        }
+      }
+
+      if (mergedProjects.length !== cloudProjects.length || cloudPending.projectIds.size > 0) {
+        cloudPending.meta = true;
+      }
+
+      await idbSet('meta', { projects: mergedProjects, currentId: targetId });
+      suppressCloud = true;
+      set({ projects: mergedProjects });
+      if (reloadCurrent || targetId !== get().currentId) {
+        set({ ready: false });
+        await get().loadProject(targetId);
+      }
+      suppressCloud = false;
+
+      if (cloudPending.projectIds.size || cloudPending.meta || cloudPending.settings) {
+        await get().flushCloud();
+      } else {
+        set({ syncStatus: 'ok', syncError: '', lastSyncAt: Date.now() });
+      }
+    } catch (e) {
+      suppressCloud = false;
+      console.error('[Cloud Sync Pull Error]', e);
+      set({ syncStatus: 'error', syncError: e.message || '云同步拉取失败' });
+    }
+  },
+  async setSyncKey(pass) {
+    const clean = setSyncPassphrase(pass);
+    set({ syncKey: clean, syncStatus: clean ? 'syncing' : 'off', syncError: '' });
+    if (clean) await get().syncFromCloud();
+  },
   async setProjectGroup(id, group) {
-    const projects = get().projects.map((p) => (p.id === id ? { ...p, group } : p));
+    const projects = get().projects.map((p) => (p.id === id ? { ...p, group, updatedAt: Date.now() } : p));
     set({ projects });
     await idbSet('meta', { projects, currentId: get().currentId });
+    get().scheduleCloud({ meta: true }, 400);
   },
   async exportProject() {
     await get().saveNow();
@@ -133,6 +307,7 @@ export const useStore = create((set, get) => ({
     set({ projects, ready: false });
     await idbSet('meta', { projects, currentId: p.id });
     await get().loadProject(p.id);
+    get().scheduleCloud({ projectId: p.id, meta: true }, 400);
   },
 
   /* ---------- 初始化与持久化 ---------- */
@@ -153,6 +328,7 @@ export const useStore = create((set, get) => ({
       }
     });
     window.addEventListener('beforeunload', () => get().saveNow());
+    if (get().syncKey) get().syncFromCloud();
   },
   async saveNow() {
     clearTimeout(saveTimer);
@@ -166,6 +342,7 @@ export const useStore = create((set, get) => ({
     const projects = s.projects.map((p) => (p.id === s.currentId ? { ...p, updatedAt: Date.now() } : p));
     set({ projects });
     await idbSet('meta', { projects, currentId: s.currentId });
+    get().scheduleCloud({ projectId: s.currentId, meta: true });
   },
   async loadProject(id) {
     const data = (await idbGet('p:' + id)) || { nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } };
@@ -193,11 +370,13 @@ export const useStore = create((set, get) => ({
     set({ projects, ready: false });
     await idbSet('meta', { projects, currentId: p.id });
     await get().loadProject(p.id);
+    get().scheduleCloud({ projectId: p.id, meta: true }, 500);
   },
   async renameProject(id, name) {
-    const projects = get().projects.map((p) => (p.id === id ? { ...p, name } : p));
+    const projects = get().projects.map((p) => (p.id === id ? { ...p, name, updatedAt: Date.now() } : p));
     set({ projects });
     await idbSet('meta', { projects, currentId: get().currentId });
+    get().scheduleCloud({ meta: true }, 400);
   },
   async deleteProject(id) {
     await idbDel('p:' + id);
@@ -210,6 +389,10 @@ export const useStore = create((set, get) => ({
     } else {
       await idbSet('meta', { projects, currentId: get().currentId });
       set({ ready: true });
+    }
+    if (get().syncKey) {
+      getSpaceKey(get().syncKey).then((sk) => deleteDoc(sk, 'p:' + id)).catch(() => {});
+      get().scheduleCloud({ meta: true }, 400);
     }
   },
 
@@ -257,7 +440,9 @@ export const useStore = create((set, get) => ({
   saveSettings(patch) {
     const settings = { ...get().settings, ...patch };
     localStorage.setItem('ecai-settings', JSON.stringify(settings));
+    localStorage.setItem('ecai-settings-ts', String(Date.now()));
     set({ settings });
+    get().scheduleCloud({ settings: true }, 300);
   },
 
   /* ---------- 节点操作 ---------- */
