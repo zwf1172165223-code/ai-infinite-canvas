@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>电商 AI 无限画布</title>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@xyflow/react@12.3.5/dist/style.css" />
+  <link rel="stylesheet" href="./styles.css" />
+  <script type="importmap">
+  {
+    "imports": {
+      "react": "https://esm.sh/react@18.3.1",
+      "react/": "https://esm.sh/react@18.3.1/",
+      "react-dom": "https://esm.sh/react-dom@18.3.1",
+      "react-dom/": "https://esm.sh/react-dom@18.3.1/",
+      "@xyflow/react": "https://esm.sh/@xyflow/react@12.3.5?external=react,react-dom",
+      "zustand": "https://esm.sh/zustand@4.5.5?external=react",
+      "htm": "https://esm.sh/htm@3.1.1",
+      "idb-keyval": "https://esm.sh/idb-keyval@6.2.1",
+      "lucide-react": "https://esm.sh/lucide-react@0.456.0?external=react"
+    }
+  }
+  </script>
+</head>
+<body>
+  <div id="root"><div class="boot">正在加载画布…（首次加载需要联网获取依赖）</div></div>
+  <script type="module" src="./src/main.js"></script>
+</body>
+</html>
