@@ -192,6 +192,11 @@ a.btn.small { text-decoration:none; }
 .key-row { display:flex; gap:8px; align-items:center; }
 .key-row input { flex:1; min-width:0; }
 .key-row .btn { white-space:nowrap; padding:7px 10px; font-size:12px; }
+.pass-wrap { position:relative; flex:1; min-width:0; display:flex; align-items:center; }
+.pass-wrap input { width:100%; padding-right:34px; }
+.pass-wrap input::-ms-reveal, .pass-wrap input::-ms-clear { display:none; }
+.pass-eye { position:absolute; right:4px; top:50%; transform:translateY(-50%); width:26px; height:26px; display:grid; place-items:center; background:transparent; border:0; border-radius:6px; color:var(--mut); cursor:pointer; padding:0; }
+.pass-eye:hover { color:var(--txt); background:rgba(255,255,255,.1); }
 .ok-msg { color:#6ee7b7; background:rgba(16,185,129,.12); border-radius:8px; padding:6px 8px; font-size:12px; line-height:1.5; }
 .sync-box { background:rgba(124,92,255,.08); border:1px solid rgba(124,92,255,.28); border-radius:12px; padding:10px 12px; }
 .sync-pill.ok { border-color:rgba(52,211,153,.45); color:#6ee7b7; }

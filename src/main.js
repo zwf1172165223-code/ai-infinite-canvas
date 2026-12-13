@@ -5,7 +5,7 @@ import {
 } from '@xyflow/react';
 import {
   MousePointer2, Hand, ImagePlus, MessageSquareText, Sparkles, LayoutGrid, Undo2, Redo2, Settings, Plus,
-  Pencil, Trash2, X, Download, KeyRound, Search, Upload, Film, RefreshCw, Loader2, Cloud, CloudOff,
+  Pencil, Trash2, X, Download, KeyRound, Search, Upload, Film, RefreshCw, Loader2, Cloud, CloudOff, Eye, EyeOff,
 } from 'lucide-react';
 import { useStore, activeProfile, newProfile } from './store.js';
 import { html, nodeTypes } from './nodes.js';
@@ -307,9 +307,10 @@ function SettingsModal() {
   const [f, setF] = useState(settings);
   const [sel, setSel] = useState(settings.activeId);
   const [pass, setPass] = useState(syncKey);
+  const [showPass, setShowPass] = useState(false);
   const [checking, setChecking] = useState(false);
   const [checkMsg, setCheckMsg] = useState(null);
-  useEffect(() => { if (open) { setF(settings); setSel(settings.activeId); setPass(syncKey); setCheckMsg(null); } }, [open]);
+  useEffect(() => { if (open) { setF(settings); setSel(settings.activeId); setPass(syncKey); setShowPass(false); setCheckMsg(null); } }, [open]);
   useEffect(() => { if (open) setF(settings); }, [settings]);
   if (!open) return null;
   const close = () => st().setSettingsOpen(false);
@@ -355,8 +356,17 @@ function SettingsModal() {
           <div className="field">
             <span><${Cloud} size=${13} style=${{ verticalAlign: '-2px', marginRight: 4 }} />云同步空间口令（多台电脑填同一个口令，自动双向同步画布、图片与 API 密钥）</span>
             <div className="key-row">
-              <input type="password" value=${pass} placeholder="自定义口令（如 my-studio-2026，留空则仅本地保存）"
-                onChange=${(e) => setPass(e.target.value)} />
+              <div className="pass-wrap">
+                <input type=${showPass ? 'text' : 'password'} value=${pass} placeholder="自定义口令（如 my-studio-2026，留空则仅本地保存）"
+                  onChange=${(e) => setPass(e.target.value)} />
+                <button type="button" className="pass-eye"
+                  title=${showPass ? '隐藏口令' : '显示口令'}
+                  aria-label=${showPass ? '隐藏口令' : '显示口令'}
+                  aria-pressed=${showPass}
+                  onClick=${() => setShowPass((v) => !v)}>
+                  ${showPass ? html`<${EyeOff} size=${15} />` : html`<${Eye} size=${15} />`}
+                </button>
+              </div>
               <button className="btn accent" disabled=${syncStatus === 'syncing'}
                 onClick=${async () => { await st().setSyncKey(pass); }}>
                 ${syncStatus === 'syncing' ? html`<${Loader2} size=${14} className="spin" /> 同步中…` : html`<${Cloud} size=${14} /> 立即同步`}
