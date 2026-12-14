@@ -202,3 +202,19 @@ a.btn.small { text-decoration:none; }
 .sync-pill.ok { border-color:rgba(52,211,153,.45); color:#6ee7b7; }
 .sync-pill.error { border-color:rgba(248,113,113,.55); color:#fca5a5; }
 .sync-pill.off { color:var(--mut); }
+
+/* ===== 批量复制 / 多选悬浮条 / 右键菜单 ===== */
+.sel-bar { position:absolute; z-index:24; top:58px; left:50%; transform:translateX(-50%); display:flex; align-items:center; gap:4px; padding:5px 8px; background:var(--panel); border:1px solid var(--line); border-radius:12px; backdrop-filter:blur(18px); box-shadow:0 8px 28px rgba(0,0,0,.5); }
+.sel-bar .sel-cnt { font-size:12px; color:var(--mut); padding:0 8px 0 4px; border-right:1px solid var(--line); margin-right:2px; }
+.sel-bar button { display:inline-flex; align-items:center; gap:5px; background:transparent; border:0; color:var(--txt); padding:6px 10px; border-radius:8px; cursor:pointer; font:inherit; font-size:12.5px; }
+.sel-bar button:hover { background:rgba(255,255,255,.12); }
+.sel-bar button.danger { color:#f87171; }
+.ctx-menu { position:fixed; z-index:70; min-width:190px; padding:6px; display:grid; gap:2px; background:rgba(24,26,33,.9); border:1px solid var(--line); border-radius:12px; backdrop-filter:blur(20px) saturate(1.4); box-shadow:0 12px 36px rgba(0,0,0,.55); }
+.ctx-menu button { display:flex; align-items:center; gap:8px; padding:8px 10px; background:transparent; border:0; border-radius:8px; color:var(--txt); cursor:pointer; font:inherit; text-align:left; }
+.ctx-menu button:hover:not(:disabled) { background:var(--acc); }
+.ctx-menu button:disabled { opacity:.35; cursor:not-allowed; }
+.ctx-menu button.danger { color:#f87171; }
+.ctx-menu button.danger:hover { background:rgba(239,68,68,.2); color:#fca5a5; }
+.ctx-menu em { margin-left:auto; font-style:normal; font-size:11px; color:var(--mut); }
+.ctx-menu button:hover em { color:#fff; }
+.ctx-sep { height:1px; background:var(--line); margin:4px 6px; }

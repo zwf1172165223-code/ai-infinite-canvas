@@ -5,10 +5,10 @@ import {
 } from '@xyflow/react';
 import {
   MousePointer2, Hand, ImagePlus, MessageSquareText, Sparkles, LayoutGrid, Undo2, Redo2, Settings, Plus,
-  Pencil, Trash2, X, Download, KeyRound, Search, Upload, Film, RefreshCw, Loader2, Cloud, CloudOff, Eye, EyeOff,
+  Pencil, Trash2, X, Download, KeyRound, Search, Upload, Film, RefreshCw, Loader2, Cloud, CloudOff, Copy, CopyPlus, ClipboardPaste, Eye, EyeOff,
 } from 'lucide-react';
 import { useStore, activeProfile, newProfile } from './store.js';
-import { html, nodeTypes } from './nodes.js';
+import { html, nodeTypes, promptBatchDuplicate } from './nodes.js';
 import { fileToDataUrl, fetchAvailableModels, formatApiError } from './gemini.js';
 import { Sidebar, placeAsset } from './sidebar.js';
 
@@ -152,6 +152,45 @@ function QuickMenu({ menu, onClose, addImages }) {
     </div>`;
 }
 
+/* ---------- 节点/选区右键菜单 ---------- */
+function ContextMenu({ ctx, onClose }) {
+  const hasClip = useStore((s) => !!s.clipboard?.nodes?.length);
+  useEffect(() => {
+    if (!ctx) return;
+    const down = (e) => { if (!e.target.closest?.('.ctx-menu')) onClose(); };
+    const key = (e) => e.key === 'Escape' && onClose();
+    window.addEventListener('pointerdown', down, true);
+    window.addEventListener('keydown', key);
+    return () => { window.removeEventListener('pointerdown', down, true); window.removeEventListener('keydown', key); };
+  }, [ctx]);
+  if (!ctx) return null;
+  const x = Math.min(ctx.x, innerWidth - 200);
+  const y = Math.min(ctx.y, innerHeight - 220);
+  return html`
+    <div className="ctx-menu" style=${{ left: x, top: y }} onContextMenu=${(e) => e.preventDefault()}>
+      <button onClick=${() => { st().copySelected(ctx.nodeId); onClose(); }}><${Copy} size=${14} /> 复制 <em>Ctrl+C</em></button>
+      <button disabled=${!hasClip} onClick=${() => { st().pasteClipboard(); onClose(); }}><${ClipboardPaste} size=${14} /> 粘贴 <em>Ctrl+V</em></button>
+      <button onClick=${() => { st().duplicateSelection(1, 'offset', ctx.nodeId); onClose(); }}><${Copy} size=${14} /> 快速副本 <em>Ctrl+D</em></button>
+      <button onClick=${() => { onClose(); promptBatchDuplicate(ctx.nodeId); }}><${CopyPlus} size=${14} /> 批量复制 N 份…</button>
+      <span className="ctx-sep" />
+      <button className="danger" onClick=${() => { st().deleteSelection(ctx.nodeId); onClose(); }}><${Trash2} size=${14} /> 删除</button>
+    </div>`;
+}
+
+/* ---------- 多选悬浮操作栏 ---------- */
+function SelectionBar() {
+  const selCount = useStore((s) => s.nodes.filter((n) => n.selected).length);
+  if (selCount < 2) return null;
+  return html`
+    <div className="sel-bar">
+      <span className="sel-cnt">已选 ${selCount} 个节点</span>
+      <button onClick=${() => st().copySelected()} title="复制整组 (Ctrl+C)"><${Copy} size=${14} /> 复制</button>
+      <button onClick=${() => st().duplicateSelection(1, 'offset')} title="快速副本 (Ctrl+D)"><${Copy} size=${14} /> 副本</button>
+      <button onClick=${() => promptBatchDuplicate()} title="向下整齐排列批量复制多份"><${CopyPlus} size=${14} /> 批量复制</button>
+      <button className="danger" onClick=${() => st().deleteSelection()}><${Trash2} size=${14} /> 删除</button>
+    </div>`;
+}
+
 /* ---------- 画布 ---------- */
 function Canvas() {
   const rf = useReactFlow();
@@ -160,7 +199,9 @@ function Canvas() {
   const tool = useStore((s) => s.tool);
   const viewport = React.useRef(st().viewport).current;
   const [menu, setMenu] = useState(null);
+  const [ctx, setCtx] = useState(null);
   const closeMenu = useCallback(() => setMenu(null), []);
+  const closeCtx = useCallback(() => setCtx(null), []);
   const openMenu = (cx, cy, fromId) => {
     const p = rf.screenToFlowPosition({ x: cx, y: cy });
     setMenu({ x: cx, y: cy, fx: p.x, fy: p.y, fromId });
@@ -181,11 +222,18 @@ function Canvas() {
 
   useEffect(() => {
     const onPaste = (e) => {
+      if (isTyping(e.target)) return;
       const files = [...(e.clipboardData?.files || [])].filter((f) => f.type.startsWith('image/'));
-      if (!files.length) return;
-      e.preventDefault();
-      const c = center();
-      addImages(files, { x: c.x - 120, y: c.y - 150 });
+      if (files.length) {
+        e.preventDefault();
+        const c = center();
+        addImages(files, { x: c.x - 120, y: c.y - 150 });
+        return;
+      }
+      if (st().clipboard?.nodes?.length) {
+        e.preventDefault();
+        st().pasteClipboard();
+      }
     };
     const onKey = (e) => {
       if (isTyping(e.target)) return;
@@ -193,6 +241,13 @@ function Canvas() {
       if ((e.ctrlKey || e.metaKey) && k === 'z') { e.preventDefault(); e.shiftKey ? st().redo() : st().undo(); }
       else if ((e.ctrlKey || e.metaKey) && k === 'y') { e.preventDefault(); st().redo(); }
       else if ((e.ctrlKey || e.metaKey) && k === 'a') { e.preventDefault(); st().onNodesChange(st().nodes.map((n) => ({ id: n.id, type: 'select', selected: true }))); }
+      else if ((e.ctrlKey || e.metaKey) && k === 'c') {
+        if (window.getSelection?.()?.toString()) return;
+        if (st().copySelected() > 0) e.preventDefault();
+      } else if ((e.ctrlKey || e.metaKey) && k === 'd') {
+        e.preventDefault();
+        st().duplicateSelection(1, 'offset');
+      }
     };
     window.addEventListener('paste', onPaste);
     window.addEventListener('keydown', onKey);
@@ -225,6 +280,16 @@ function Canvas() {
         onNodesChange=${st().onNodesChange} onEdgesChange=${st().onEdgesChange} onConnect=${st().onConnect}
         isValidConnection=${isValidConnection}
         onNodeDragStart=${() => st().snapshot()}
+        onNodeContextMenu=${(e, node) => {
+          e.preventDefault();
+          setMenu(null);
+          setCtx({ x: e.clientX, y: e.clientY, nodeId: node.id });
+        }}
+        onSelectionContextMenu=${(e) => {
+          e.preventDefault();
+          setMenu(null);
+          setCtx({ x: e.clientX, y: e.clientY, nodeId: null });
+        }}
         onConnectEnd=${(ev, cs) => {
           if (cs.isValid || cs.toNode || !cs.fromNode || cs.fromHandle?.type !== 'source') return;
           if (cs.fromNode.type === 'generator' || cs.fromNode.type === 'videogen') return;
@@ -258,7 +323,9 @@ function Canvas() {
           <button onClick=${() => pickImages((files) => { const c = center(); addImages(files, { x: c.x - 120, y: c.y - 150 }); })}><${Upload} size=${15} /> 上传图片</button>
         </div></div>`}
       <${Dock} center=${center} />
+      <${SelectionBar} />
       <${QuickMenu} menu=${menu} onClose=${closeMenu} addImages=${addImages} />
+      <${ContextMenu} ctx=${ctx} onClose=${closeCtx} />
     </div>`;
 }
 

@@ -2,7 +2,7 @@ import React, { useRef, useState } from 'react';
 import htm from 'htm';
 import { Handle, Position, NodeResizeControl, NodeToolbar } from '@xyflow/react';
 import {
-  ImagePlus, MessageSquareText, Sparkles, Wand2, Download, Maximize2, Loader2, Image as ImageIcon, CornerDownRight, ArrowUp, Upload, Copy, Trash2, Film,
+  ImagePlus, MessageSquareText, Sparkles, Wand2, Download, Maximize2, Loader2, Image as ImageIcon, CornerDownRight, ArrowUp, Upload, Copy, CopyPlus, Trash2, Film,
 } from 'lucide-react';
 import { useStore, imageModelOptions, resolveImageRef, videoModelOptions, resolveVideoRef } from './store.js';
 import { fileToDataUrl, supportsImageSize } from './gemini.js';
@@ -244,11 +244,20 @@ export function VideoOutNode({ id, data, selected }) {
     </div>`;
 }
 
+export const promptBatchDuplicate = (fallbackId = null) => {
+  const raw = prompt('请输入要向下批量复制的份数（1~20）', '3');
+  if (raw === null) return;
+  const n = parseInt(raw, 10);
+  if (!Number.isFinite(n) || n < 1) return;
+  st().duplicateSelection(Math.min(20, n), 'stack', fallbackId);
+};
+
 const Toolbar = ({ id }) => html`
   <${NodeToolbar} position=${Position.Top} offset=${12}>
     <div className="ntb nodrag">
-      <button onClick=${() => st().duplicateNode(id)}><${Copy} size=${14} /> 复制</button>
-      <button className="danger" onClick=${() => st().onNodesChange([{ type: 'remove', id }])}><${Trash2} size=${14} /> 删除</button>
+      <button onClick=${() => st().duplicateSelection(1, 'offset', id)} title="复制 (Ctrl+D)"><${Copy} size=${14} /> 复制</button>
+      <button onClick=${() => promptBatchDuplicate(id)} title="向下整齐排列批量复制多份"><${CopyPlus} size=${14} /> 批量复制</button>
+      <button className="danger" onClick=${() => st().deleteSelection(id)}><${Trash2} size=${14} /> 删除</button>
     </div>
   <//>`;
 const withToolbar = (C) => (props) => html`<${React.Fragment}><${Toolbar} id=${props.id} /><${C} ...${props} /><//>`;

@@ -108,6 +108,7 @@ export const useStore = create((set, get) => ({
   viewport: { x: 0, y: 0, zoom: 1 },
   past: [],
   future: [],
+  clipboard: null,
   tool: 'select',
   preview: null,
   settingsOpen: false,
@@ -531,19 +532,124 @@ export const useStore = create((set, get) => ({
       get().updateNodeData(id, { busy: false, error: e.message });
     }
   },
-  duplicateNode(id) {
-    const n = get().nodes.find((x) => x.id === id);
-    if (!n) return;
+  copySelected(fallbackId = null) {
+    const { nodes, edges } = get();
+    let picked = nodes.filter((n) => n.selected);
+    if (!picked.length && fallbackId) picked = nodes.filter((n) => n.id === fallbackId);
+    if (!picked.length) return 0;
+    const idSet = new Set(picked.map((n) => n.id));
+    const innerEdges = edges.filter((e) => idSet.has(e.source) && idSet.has(e.target));
+    set({
+      clipboard: {
+        nodes: picked.map(({ measured, dragging, resizing, ...n }) => ({
+          ...n,
+          position: { ...n.position },
+          data: { ...n.data },
+          ...(measured ? { _h: measured.height, _w: measured.width } : {}),
+        })),
+        edges: innerEdges.map(({ selected, ...e }) => ({ ...e })),
+        pasteCount: 0,
+      },
+    });
+    return picked.length;
+  },
+  pasteClipboard() {
+    const { clipboard, nodes, edges } = get();
+    if (!clipboard?.nodes?.length) return false;
     get().snapshot();
-    const { measured, ...rest } = n;
-    const copy = {
-      ...rest,
-      id: uid(),
-      position: { x: n.position.x + 40, y: n.position.y + 40 },
-      selected: true,
-      data: { ...n.data, status: 'idle', error: '', busy: false },
-    };
-    set({ nodes: [...get().nodes.map((x) => ({ ...x, selected: false })), copy] });
+    const step = (clipboard.pasteCount + 1) * 40;
+    const idMap = new Map();
+    const newNodes = clipboard.nodes.map(({ _h, _w, ...n }) => {
+      const nid = uid();
+      idMap.set(n.id, nid);
+      return {
+        ...n,
+        id: nid,
+        position: { x: n.position.x + step, y: n.position.y + step },
+        selected: true,
+        data: { ...n.data, status: 'idle', error: '', busy: false, statusText: '' },
+      };
+    });
+    const newEdges = clipboard.edges.map((e) => ({
+      ...e,
+      id: `e-${idMap.get(e.source)}-${idMap.get(e.target)}-${uid()}`,
+      source: idMap.get(e.source),
+      target: idMap.get(e.target),
+      selected: false,
+    }));
+    set({
+      nodes: [...nodes.map((x) => (x.selected ? { ...x, selected: false } : x)), ...newNodes],
+      edges: [...edges, ...newEdges],
+      clipboard: { ...clipboard, pasteCount: clipboard.pasteCount + 1 },
+    });
+    return true;
+  },
+  duplicateSelection(count = 1, mode = 'offset', fallbackId = null) {
+    const nCount = Math.min(20, Math.max(1, parseInt(count, 10) || 1));
+    const { nodes, edges } = get();
+    const sel = nodes.filter((n) => n.selected);
+    let picked = sel;
+    if (fallbackId && !sel.some((n) => n.id === fallbackId)) {
+      picked = nodes.filter((n) => n.id === fallbackId);
+    } else if (!picked.length && fallbackId) {
+      picked = nodes.filter((n) => n.id === fallbackId);
+    }
+    if (!picked.length) return 0;
+
+    const idSet = new Set(picked.map((n) => n.id));
+    const innerEdges = edges.filter((e) => idSet.has(e.source) && idSet.has(e.target));
+    const minY = Math.min(...picked.map((n) => n.position.y));
+    const maxBottom = Math.max(...picked.map((n) => n.position.y + (n.measured?.height ?? n.height ?? 260)));
+    const groupH = Math.max(180, maxBottom - minY);
+    const GAP_Y = 60;
+
+    get().snapshot();
+    const allNewNodes = [];
+    const allNewEdges = [];
+    for (let k = 1; k <= nCount; k++) {
+      const dx = mode === 'stack' ? 0 : k * 40;
+      const dy = mode === 'stack' ? k * (groupH + GAP_Y) : k * 40;
+      const idMap = new Map();
+      for (const n of picked) {
+        const { measured, dragging, resizing, ...rest } = n;
+        const nid = uid();
+        idMap.set(n.id, nid);
+        allNewNodes.push({
+          ...rest,
+          id: nid,
+          position: { x: n.position.x + dx, y: n.position.y + dy },
+          selected: true,
+          data: { ...n.data, status: 'idle', error: '', busy: false, statusText: '' },
+        });
+      }
+      for (const e of innerEdges) {
+        const { selected, ...erest } = e;
+        allNewEdges.push({
+          ...erest,
+          id: `e-${idMap.get(e.source)}-${idMap.get(e.target)}-${uid()}`,
+          source: idMap.get(e.source),
+          target: idMap.get(e.target),
+          selected: false,
+        });
+      }
+    }
+    set({
+      nodes: [...nodes.map((x) => (x.selected ? { ...x, selected: false } : x)), ...allNewNodes],
+      edges: [...edges, ...allNewEdges],
+    });
+    return allNewNodes.length;
+  },
+  deleteSelection(fallbackId = null) {
+    const { nodes } = get();
+    const sel = nodes.filter((n) => n.selected);
+    const targets = fallbackId && !sel.some((n) => n.id === fallbackId)
+      ? [fallbackId]
+      : (sel.length ? sel.map((n) => n.id) : (fallbackId ? [fallbackId] : []));
+    if (!targets.length) return;
+    get().onNodesChange(targets.map((id) => ({ type: 'remove', id })));
+  },
+  duplicateNode(id) {
+    get().duplicateSelection(1, 'offset', id);
   },
   /** 在生图节点左侧新增一个参考图节点并连线 */
   addRefTo(genId, src, name) {
