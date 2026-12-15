@@ -305,3 +305,9 @@ a.btn.small { text-decoration:none; }
 .fname-tag.muted { color:var(--mut); background:transparent; border-color:transparent; }
 .fname-input { flex:1; min-width:0; font:inherit; font-size:11.5px; color:#fff; background:rgba(15,17,24,.95); border:1px solid var(--acc); border-radius:6px; padding:2px 6px; outline:none; }
 .asset-name { position:absolute; left:0; right:0; bottom:0; padding:12px 6px 4px; font-size:11px; color:#f1f5f9; background:linear-gradient(transparent, rgba(0,0,0,.85) 55%); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; pointer-events:none; }
+.sb-batch-btn { background:rgba(124,92,255,.22) !important; border-color:rgba(124,92,255,.45) !important; color:#e9d5ff !important; font-weight:600; }
+.sb-batch-btn:hover { background:rgba(124,92,255,.36) !important; }
+.sel-bar button.accent-btn { background:rgba(124,92,255,.28); color:#e9d5ff; font-weight:600; }
+.sel-bar button.accent-btn:hover { background:var(--acc); color:#fff; }
+.tpl-preview { background:rgba(255,255,255,.04); border:1px solid var(--line); border-radius:10px; padding:9px 11px; font-size:12px; color:var(--mut); display:grid; gap:4px; line-height:1.5; }
+.tpl-preview b { color:var(--txt); }

@@ -2,7 +2,7 @@ import { create } from 'zustand';
 import { get as idbGet, set as idbSet, del as idbDel, keys as idbKeys } from 'idb-keyval';
 import { applyNodeChanges, applyEdgeChanges, addEdge } from '@xyflow/react';
 import { expandPrompt, generateImage, generateVideo, formatApiError } from './gemini.js';
-import { parseFileName, stripExt, guessExt } from './download.js';
+import { parseFileName, stripExt, guessExt, naturalCompare } from './download.js';
 import {
   getSyncPassphrase, setSyncPassphrase, getSpaceKey, dehydrateNodes, pullAllDocs, pushDoc, listBucketImages, backupGeneratedImage,
 } from './cloud.js';
@@ -1309,6 +1309,146 @@ export const useStore = create((set, get) => ({
   },
   duplicateNode(id) {
     get().duplicateSelection(1, 'offset', id);
+  },
+  /** 批量导入参考图并按自然顺序以紧凑网格排布 */
+  addImageNodesGrid(items, originPos = null) {
+    if (!items?.length) return [];
+    const sorted = [...items].sort((a, b) => naturalCompare(a.name || a.fileName || '', b.name || b.fileName || ''));
+    const s = get();
+    let startX = 0;
+    let startY = 0;
+    if (originPos && Number.isFinite(originPos.x) && Number.isFinite(originPos.y)) {
+      startX = Math.round(originPos.x);
+      startY = Math.round(originPos.y);
+    } else if (s.nodes.length) {
+      startX = Math.round(Math.min(...s.nodes.map((n) => n.position?.x || 0)));
+      const maxBottom = Math.max(...s.nodes.map((n) => (n.position?.y || 0) + (n.measured?.height ?? n.height ?? 320)));
+      startY = Math.round(maxBottom + 80);
+    } else {
+      const v = s.viewport || { x: 0, y: 0, zoom: 1 };
+      startX = Math.round((innerWidth / 2 - v.x) / v.zoom - 420);
+      startY = Math.round((innerHeight / 2 - v.y) / v.zoom - 220);
+    }
+
+    const COLS = sorted.length <= 2 ? sorted.length : Math.min(4, Math.max(3, Math.ceil(Math.sqrt(sorted.length))));
+    const GAP_X = 280;
+    const GAP_Y = 340;
+    get().snapshot();
+    const newNodes = sorted.map((item, idx) => {
+      const col = idx % COLS;
+      const row = Math.floor(idx / COLS);
+      const w = 240;
+      const h = item.w && item.h ? Math.min(340, Math.max(220, Math.round((w * item.h) / item.w) + 90)) : 300;
+      return {
+        id: uid(),
+        type: 'image',
+        position: { x: startX + col * GAP_X, y: startY + row * GAP_Y },
+        width: w,
+        height: h,
+        selected: true,
+        data: {
+          src: item.src,
+          role: item.role || '产品主体',
+          ...parseFileName(item.fileName || item.name || ''),
+        },
+      };
+    });
+    set({
+      nodes: [...s.nodes.map((n) => (n.selected ? { ...n, selected: false } : n)), ...newNodes],
+    });
+    return newNodes.map((n) => n.id);
+  },
+  /** 为选中的参考图批量在右侧配对全新的 AI 生图器并自动连线（可选复用模板生图器参数） */
+  batchPairGenerators(templateGenId = null, targetImageIds = null) {
+    const s = get();
+    const selImages = targetImageIds
+      ? s.nodes.filter((n) => targetImageIds.includes(n.id) && n.type === 'image')
+      : s.nodes.filter((n) => n.selected && n.type === 'image');
+    if (!selImages.length) return 0;
+
+    // 按当前坐标从上到下、从左到右排序，若带文件名也可保持整齐视觉顺序
+    const ordered = [...selImages].sort((a, b) => (a.position.y - b.position.y) || (a.position.x - b.position.x));
+    const tpl = templateGenId ? s.nodes.find((n) => n.id === templateGenId && n.type === 'generator') : null;
+    const tplData = tpl
+      ? {
+          prompt: tpl.data?.prompt || '',
+          model: tpl.data?.model || '',
+          ratio: tpl.data?.ratio || '1:1',
+          size: tpl.data?.size || '1K',
+          count: tpl.data?.count || 1,
+        }
+      : { prompt: '', model: '', ratio: '1:1', size: '1K', count: 1 };
+
+    // 检测参考图之间是否横向间距太窄（放不下右侧 280px 的生图器），如果太窄则自动展开为不重叠的成对网格
+    const PAIR_GAP_X = 100;
+    const GEN_W = 280;
+    const NEED_X = 240 + PAIR_GAP_X + GEN_W + 70; // 一对（参考图 + 间距 + 生图器 + 列间距）所需宽度
+    let hasTightHorizontal = false;
+    for (let i = 0; i < ordered.length && !hasTightHorizontal; i++) {
+      for (let j = i + 1; j < ordered.length; j++) {
+        const dx = Math.abs(ordered[i].position.x - ordered[j].position.x);
+        const dy = Math.abs(ordered[i].position.y - ordered[j].position.y);
+        if (dx > 10 && dx < NEED_X && dy < 320) {
+          hasTightHorizontal = true;
+          break;
+        }
+      }
+    }
+
+    get().snapshot();
+    const repositionMap = new Map();
+    if (hasTightHorizontal) {
+      const originX = Math.round(Math.min(...ordered.map((n) => n.position.x)));
+      const originY = Math.round(Math.min(...ordered.map((n) => n.position.y)));
+      const PAIR_COLS = ordered.length >= 4 ? 2 : 1;
+      const PAIR_ROW_H = 380;
+      ordered.forEach((img, idx) => {
+        const col = idx % PAIR_COLS;
+        const row = Math.floor(idx / PAIR_COLS);
+        repositionMap.set(img.id, { x: originX + col * (NEED_X + 40), y: originY + row * PAIR_ROW_H });
+      });
+    }
+
+    const newGens = [];
+    const newEdges = [];
+    ordered.forEach((img) => {
+      const imgPos = repositionMap.get(img.id) || img.position;
+      const imgW = img.measured?.width ?? img.width ?? 240;
+      const gid = uid();
+      newGens.push({
+        id: gid,
+        type: 'generator',
+        position: { x: Math.round(imgPos.x + imgW + PAIR_GAP_X), y: Math.round(imgPos.y) },
+        width: GEN_W,
+        selected: true,
+        data: {
+          ...tplData,
+          status: 'idle',
+          error: '',
+          busy: false,
+          lastCount: 0,
+        },
+      });
+      newEdges.push({
+        id: `e-${img.id}-${gid}-${uid()}`,
+        source: img.id,
+        target: gid,
+        animated: true,
+      });
+    });
+
+    set({
+      nodes: [
+        ...s.nodes.map((n) => {
+          const moved = repositionMap.get(n.id);
+          if (moved) return { ...n, position: moved, selected: false };
+          return n.selected ? { ...n, selected: false } : n;
+        }),
+        ...newGens,
+      ],
+      edges: [...s.edges, ...newEdges],
+    });
+    return newGens.length;
   },
   /** 在生图节点左侧新增一个参考图节点并连线 */
   addRefTo(genId, src, name) {

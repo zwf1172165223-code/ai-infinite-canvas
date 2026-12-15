@@ -178,13 +178,72 @@ function ContextMenu({ ctx, onClose }) {
     </div>`;
 }
 
+/* ---------- 批量配对生图器弹窗（可选复用模板生图器参数） ---------- */
+function PairModal({ open, onClose }) {
+  const nodes = useStore((s) => s.nodes);
+  const selImages = nodes.filter((n) => n.selected && n.type === 'image');
+  const allGens = nodes.filter((n) => n.type === 'generator');
+  const selGen = allGens.find((n) => n.selected);
+  const [tplId, setTplId] = useState('');
+
+  useEffect(() => {
+    if (!open) return;
+    if (selGen) setTplId(selGen.id);
+    else {
+      const withPrompt = [...allGens].reverse().find((g) => g.data?.prompt?.trim());
+      setTplId(withPrompt?.id || '');
+    }
+  }, [open]);
+
+  if (!open) return null;
+  const tpl = allGens.find((g) => g.id === tplId);
+  return html`
+    <div className="modal-bg" onClick=${onClose}>
+      <div className="modal" onClick=${(e) => e.stopPropagation()}>
+        <h3><${Sparkles} size=${16} /> 批量配对生图器（${selImages.length} 张参考图）</h3>
+        <div className="field">
+          <span>参数模板来源（自动同步提示词、模型、比例与分辨率）</span>
+          <select value=${tplId} onChange=${(e) => setTplId(e.target.value)}>
+            <option value="">新建空白生图器（不复制参数）</option>
+            ${allGens.map((g, i) => {
+              const snippet = (g.data?.prompt || '').trim().slice(0, 24);
+              const tag = g.selected ? '【已选中模板】' : '';
+              return html`<option key=${g.id} value=${g.id}>${tag}生图器 #${i + 1} · ${g.data?.ratio || '1:1'} ${g.data?.size || '1K'}${snippet ? ' · ' + snippet : ''}</option>`;
+            })}
+          </select>
+        </div>
+        ${tpl && html`<div className="tpl-preview">
+          <div><b>比例 / 分辨率 / 数量：</b>${tpl.data?.ratio || '1:1'} · ${tpl.data?.size || '1K'} · ${tpl.data?.count || 1} 张</div>
+          <div><b>提示词：</b>${tpl.data?.prompt?.trim() || '（空）'}</div>
+        </div>`}
+        <p className="muted">将为每张选中的参考图在右侧创建一个全新、独立的 AI 生图器并自动连线，且不会携带任何旧缓存。</p>
+        <div className="row">
+          <button className="btn" onClick=${onClose}>取消</button>
+          <button className="btn primary" onClick=${() => { st().batchPairGenerators(tplId || null); onClose(); }}>
+            立即配对 (${selImages.length} 个)
+          </button>
+        </div>
+      </div>
+    </div>`;
+}
+
 /* ---------- 多选悬浮操作栏 ---------- */
-function SelectionBar() {
-  const selCount = useStore((s) => s.nodes.filter((n) => n.selected).length);
-  if (selCount < 2) return null;
+function SelectionBar({ onOpenPair }) {
+  const nodes = useStore((s) => s.nodes);
+  const sel = nodes.filter((n) => n.selected);
+  const selImages = sel.filter((n) => n.type === 'image');
+  const allGens = nodes.filter((n) => n.type === 'generator');
+  if (sel.length < 2) return null;
+  const handlePair = () => {
+    if (!allGens.length) st().batchPairGenerators(null);
+    else onOpenPair();
+  };
   return html`
     <div className="sel-bar">
-      <span className="sel-cnt">已选 ${selCount} 个节点</span>
+      <span className="sel-cnt">已选 ${sel.length} 个节点</span>
+      ${selImages.length > 0 && html`<button className="accent-btn" onClick=${handlePair} title="为每张选中的参考图在右侧生成全新生图器并连线">
+        <${Sparkles} size=${14} /> 批量配对生图器 (${selImages.length})
+      </button>`}
       <button onClick=${() => st().copySelected()} title="复制整组 (Ctrl+C)"><${Copy} size=${14} /> 复制</button>
       <button onClick=${() => st().duplicateSelection(1, 'offset')} title="快速副本 (Ctrl+D)"><${Copy} size=${14} /> 副本</button>
       <button onClick=${() => promptBatchDuplicate()} title="向下整齐排列批量复制多份"><${CopyPlus} size=${14} /> 批量复制</button>
@@ -201,6 +260,7 @@ function Canvas() {
   const viewport = React.useRef(st().viewport).current;
   const [menu, setMenu] = useState(null);
   const [ctx, setCtx] = useState(null);
+  const [pairOpen, setPairOpen] = useState(false);
   const closeMenu = useCallback(() => setMenu(null), []);
   const closeCtx = useCallback(() => setCtx(null), []);
   const openMenu = (cx, cy, fromId) => {
@@ -211,14 +271,15 @@ function Canvas() {
   const center = useCallback(() => rf.screenToFlowPosition({ x: innerWidth / 2, y: innerHeight / 2 - 40 }), [rf]);
 
   const addImages = useCallback(async (files, pos) => {
-    let i = 0;
-    for (const f of files) {
-      const { src, w, h } = await fileToDataUrl(f);
-      const width = 240;
-      const height = w && h ? Math.min(520, Math.max(200, Math.round((width * h) / w) + 90)) : 300;
-      st().addNode('image', { x: pos.x + i * 30, y: pos.y + i * 30 }, { src, ...parseFileName(f.name) }, { width, height });
-      i++;
-    }
+    const imgs = [...(files || [])].filter((f) => f.type?.startsWith('image/'));
+    if (!imgs.length) return;
+    const items = await Promise.all(
+      imgs.map(async (f) => {
+        const { src, w, h } = await fileToDataUrl(f);
+        return { src, w, h, name: f.name, role: '产品主体' };
+      }),
+    );
+    st().addImageNodesGrid(items, pos);
   }, []);
 
   useEffect(() => {
@@ -325,7 +386,8 @@ function Canvas() {
           <button onClick=${() => pickImages((files) => { const c = center(); addImages(files, { x: c.x - 120, y: c.y - 150 }); })}><${Upload} size=${15} /> 上传图片</button>
         </div></div>`}
       <${Dock} center=${center} />
-      <${SelectionBar} />
+      <${SelectionBar} onOpenPair=${() => setPairOpen(true)} />
+      <${PairModal} open=${pairOpen} onClose=${() => setPairOpen(false)} />
       <${QuickMenu} menu=${menu} onClose=${closeMenu} addImages=${addImages} />
       <${ContextMenu} ctx=${ctx} onClose=${closeCtx} />
     </div>`;

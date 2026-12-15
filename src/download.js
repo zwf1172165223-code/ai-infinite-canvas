@@ -10,6 +10,9 @@ function triggerAnchor(href, filename) {
   document.body.removeChild(a);
 }
 
+const natCollator = new Intl.Collator('zh-CN', { numeric: true, sensitivity: 'base' });
+export const naturalCompare = (a = '', b = '') => natCollator.compare(String(a || ''), String(b || ''));
+
 export function stripExt(name = '') {
   const clean = String(name || '').trim();
   if (!clean) return '';

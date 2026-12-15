@@ -4,6 +4,7 @@ import {
 } from 'lucide-react';
 import { useStore } from './store.js';
 import { html } from './nodes.js';
+import { fileToDataUrl } from './gemini.js';
 import { downloadImageDirect, guessExt, parseFileName, displayFileName } from './download.js';
 
 const st = () => useStore.getState();
@@ -38,6 +39,7 @@ export function Sidebar() {
   const [tab, setTab] = useState('projects');
   const [picked, setPicked] = useState({});
   const importRef = useRef();
+  const batchUploadRef = useRef();
   const cur = projects.find((p) => p.id === currentId);
 
   if (!open) {
@@ -51,6 +53,27 @@ export function Sidebar() {
   const unrefCloudCount = extraCloudAssets.filter((a) => a.unreferenced).length;
   const pickedList = assets.filter((a) => picked[a.id]);
   const batch = (list) => list.forEach((a, i) => setTimeout(() => downloadAsset(a), i * 350));
+  const batchImportPicked = () => {
+    if (!pickedList.length) return;
+    const items = pickedList.map((a) => ({
+      src: a.data.src,
+      name: displayFileName(a.data),
+      role: '产品主体',
+    }));
+    st().addImageNodesGrid(items);
+    setPicked({});
+  };
+  const handleBatchUploadFiles = async (fileList) => {
+    const files = [...(fileList || [])].filter((f) => f.type.startsWith('image/'));
+    if (!files.length) return;
+    const items = await Promise.all(
+      files.map(async (f) => {
+        const { src, w, h } = await fileToDataUrl(f);
+        return { src, w, h, name: f.name, role: '产品主体' };
+      }),
+    );
+    st().addImageNodesGrid(items);
+  };
 
   const handleScanBucket = async () => {
     try {
@@ -100,6 +123,17 @@ export function Sidebar() {
             e.target.value = '';
             if (!f) return;
             try { await st().importProject(f); } catch (err) { alert('导入失败：' + err.message); }
+          }} />
+      </div>
+      <div className="sb-actions">
+        <button className="sb-batch-btn" onClick=${() => batchUploadRef.current.click()} title="一次多选多张本地图片，按文件名自然排序以网格导入画布">
+          <${Upload} size=${14} /> 批量上传参考图
+        </button>
+        <input ref=${batchUploadRef} type="file" accept="image/*" multiple hidden
+          onChange=${async (e) => {
+            const files = [...e.target.files];
+            e.target.value = '';
+            await handleBatchUploadFiles(files);
           }} />
       </div>
       <div className="sb-tabs">
@@ -153,6 +187,9 @@ export function Sidebar() {
               </div>
             </div>
             <div className="sb-footer">
+              ${pickedList.length > 0 && html`<div className="sb-actions">
+                <button className="sb-batch-btn" onClick=${batchImportPicked}><${Plus} size=${14} /> 批量导入画布 (${pickedList.length})</button>
+              </div>`}
               ${assets.length > 0 && html`<div className="sb-actions">
                 <button disabled=${!pickedList.length} onClick=${() => batch(pickedList)}><${Download} size=${14} /> 下载选中 (${pickedList.length})</button>
                 <button onClick=${() => batch(assets)}><${Download} size=${14} /> 全部下载</button>
