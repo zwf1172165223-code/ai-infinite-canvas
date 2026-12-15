@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import htm from 'htm';
 import { Handle, Position, NodeResizeControl, NodeToolbar } from '@xyflow/react';
 import {
@@ -21,29 +21,75 @@ const Head = ({ icon: Icon, title, color, children }) => html`
     <span className="nicon"><${Icon} size=${14} /></span><span className="ntitle">${title}</span>${children}
   </div>`;
 
+/* ---------- 中文输入法（IME）安全输入框：拼写期间不触发全局 store 更新与重渲染 ---------- */
+function ImeField({ as = 'textarea', value = '', onCommit, onFocus, ...props }) {
+  const elRef = useRef(null);
+  const composing = useRef(false);
+  const lastSynced = useRef(value ?? '');
+
+  useEffect(() => {
+    const ext = value ?? '';
+    const el = elRef.current;
+    if (!el || composing.current) return;
+    if (ext !== lastSynced.current) {
+      lastSynced.current = ext;
+      if (el.value !== ext) el.value = ext;
+    }
+  }, [value]);
+
+  const commit = (v) => {
+    lastSynced.current = v;
+    onCommit?.(v);
+  };
+
+  return html`<${as}
+    ref=${elRef}
+    ...${props}
+    defaultValue=${value ?? ''}
+    onFocus=${(e) => onFocus?.(e)}
+    onCompositionStart=${() => { composing.current = true; }}
+    onCompositionEnd=${(e) => {
+      composing.current = false;
+      commit(e.target.value);
+    }}
+    onChange=${(e) => {
+      if (composing.current || e.nativeEvent?.isComposing) return;
+      commit(e.target.value);
+    }}
+    onBlur=${(e) => {
+      composing.current = false;
+      const v = e.target.value;
+      if (v !== lastSynced.current) commit(v);
+    }}
+    onKeyDown=${(e) => {
+      e.stopPropagation();
+    }}
+  />`;
+}
+
 /* ---------- 可双击编辑的文件名标签 ---------- */
 function EditableFileName({ id, data, placeholder = '双击命名' }) {
   const [editing, setEditing] = useState(false);
-  const [val, setVal] = useState('');
+  const inputRef = useRef(null);
   const current = displayFileName(data);
   const start = (e) => {
     e.stopPropagation();
-    setVal(current);
     setEditing(true);
   };
   const commit = () => {
+    const trimmed = (inputRef.current?.value || '').trim();
     setEditing(false);
-    const trimmed = val.trim();
     if (trimmed !== current) {
       st().updateNodeData(id, parseFileName(trimmed), true);
     }
   };
   if (editing) {
-    return html`<input className="fname-input nodrag" autoFocus value=${val} placeholder="输入文件名"
+    return html`<input ref=${inputRef} className="fname-input nodrag" autoFocus defaultValue=${current} placeholder="输入文件名"
       onClick=${(e) => e.stopPropagation()}
-      onChange=${(e) => setVal(e.target.value)}
       onBlur=${commit}
       onKeyDown=${(e) => {
+        e.stopPropagation();
+        if (e.nativeEvent?.isComposing) return;
         if (e.key === 'Enter') commit();
         else if (e.key === 'Escape') setEditing(false);
       }} />`;
@@ -83,9 +129,9 @@ export function ImageNode({ id, data, selected }) {
       </div>
       <div className="foot nodrag">
         <span>用途</span>
-        <input list="roles" value=${data.role || ''} placeholder="标注用途"
+        <${ImeField} as="input" list="roles" value=${data.role || ''} placeholder="标注用途"
           onFocus=${() => st().snapshot()}
-          onChange=${(e) => st().updateNodeData(id, { role: e.target.value })} />
+          onCommit=${(role) => st().updateNodeData(id, { role })} />
         <datalist id="roles">${ROLES.map((r) => html`<option key=${r} value=${r} />`)}</datalist>
       </div>
       <${Handle} type="source" position=${Position.Right} />
@@ -98,9 +144,9 @@ export function PromptNode({ id, data, selected }) {
     <div className=${'node prompt-node' + (selected ? ' sel' : '')}>
       <${Head} icon=${MessageSquareText} title="提示词" color="#a78bfa" />
       <div className="body nodrag nowheel">
-        <textarea rows=${5} value=${data.text} placeholder="输入中文或英文描述，例如：一瓶精华液放在大理石台面上…"
+        <${ImeField} as="textarea" rows=${5} value=${data.text || ''} placeholder="输入中文或英文描述，例如：一瓶精华液放在大理石台面上…"
           onFocus=${() => st().snapshot()}
-          onChange=${(e) => st().updateNodeData(id, { text: e.target.value, error: '' })} />
+          onCommit=${(text) => st().updateNodeData(id, { text, error: '' })} />
         <div className="tags">
           ${TAGS.map((t) => html`<button key=${t} className="tag"
             onClick=${() => st().updateNodeData(id, { text: (data.text ? data.text.replace(/[，,\s]*$/, '') + '，' : '') + t }, true)}>${t}</button>`)}
@@ -146,9 +192,9 @@ export function GeneratorNode({ id, data, selected }) {
                 for (const f of e.target.files) { const { src } = await fileToDataUrl(f); st().addRefTo(id, src, f.name); }
                 e.target.value = '';
               }} />
-            <textarea rows=${3} value=${data.prompt || ''} placeholder="描述想生成的画面，或连接提示词 / 参考图节点后生成。"
+            <${ImeField} as="textarea" rows=${3} value=${data.prompt || ''} placeholder="描述想生成的画面，或连接提示词 / 参考图节点后生成。"
               onFocus=${() => st().snapshot()}
-              onChange=${(e) => st().updateNodeData(id, { prompt: e.target.value, error: '' })} />
+              onCommit=${(prompt) => st().updateNodeData(id, { prompt, error: '' })} />
           </div>
           ${data.error && html`<div className="err">${data.error}</div>`}
           <div className="gp-bar">
@@ -238,9 +284,9 @@ export function VideoGenNode({ id, data, selected }) {
                 if (f) { const { src } = await fileToDataUrl(f); st().addRefTo(id, src, f.name); }
                 e.target.value = '';
               }} />
-            <textarea rows=${3} value=${data.prompt || ''} placeholder="描述主体动作、镜头运动、节奏与氛围；连接的参考图将作为首帧。"
+            <${ImeField} as="textarea" rows=${3} value=${data.prompt || ''} placeholder="描述主体动作、镜头运动、节奏与氛围；连接的参考图将作为首帧。"
               onFocus=${() => st().snapshot()}
-              onChange=${(e) => st().updateNodeData(id, { prompt: e.target.value, error: '' })} />
+              onCommit=${(prompt) => st().updateNodeData(id, { prompt, error: '' })} />
           </div>
           ${data.error && html`<div className="err">${data.error}</div>`}
           <div className="gp-bar">
