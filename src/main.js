@@ -11,6 +11,7 @@ import { useStore, activeProfile, newProfile } from './store.js';
 import { html, nodeTypes, promptBatchDuplicate } from './nodes.js';
 import { fileToDataUrl, fetchAvailableModels, formatApiError } from './gemini.js';
 import { Sidebar, placeAsset } from './sidebar.js';
+import { downloadImageDirect, guessExt } from './download.js';
 
 const st = () => useStore.getState();
 const isTyping = (t) => t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable);
@@ -342,7 +343,7 @@ function Lightbox() {
     <div className="modal-bg lightbox" onClick=${() => st().setPreview(null)}>
       <img src=${src} onClick=${(e) => e.stopPropagation()} />
       <div className="lb-actions" onClick=${(e) => e.stopPropagation()}>
-        <a className="pill" href=${src} download="result.png"><${Download} size=${14} /> 下载原图</a>
+        <button className="pill" onClick=${() => downloadImageDirect(src, `result.${guessExt(src, 'png')}`)}><${Download} size=${14} /> 下载原图</button>
         <button className="pill" onClick=${() => st().setPreview(null)}><${X} size=${14} /> 关闭 (Esc)</button>
       </div>
     </div>`;

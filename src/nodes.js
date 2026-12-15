@@ -6,6 +6,7 @@ import {
 } from 'lucide-react';
 import { useStore, imageModelOptions, resolveImageRef, videoModelOptions, resolveVideoRef } from './store.js';
 import { fileToDataUrl, supportsImageSize } from './gemini.js';
+import { downloadImageDirect, guessExt } from './download.js';
 
 export const html = htm.bind(React.createElement);
 
@@ -148,11 +149,7 @@ export function OutputNode({ id, data, selected }) {
   const [w, h] = (data.ratio || '1:1').split(':').map(Number);
   const download = (e) => {
     e.stopPropagation();
-    const ext = (/^data:image\/(\w+)/.exec(data.src) || [])[1] || 'png';
-    const a = document.createElement('a');
-    a.href = data.src;
-    a.download = `result-${id}.${ext === 'jpeg' ? 'jpg' : ext}`;
-    a.click();
+    downloadImageDirect(data.src, `result-${id}.${guessExt(data.src, 'png')}`);
   };
   return html`
     <div className=${'node out-node' + (selected ? ' sel' : '')}>
@@ -239,7 +236,7 @@ export function VideoOutNode({ id, data, selected }) {
         <video src=${data.src} controls loop playsInline style=${{ width: '100%', height: '100%', objectFit: 'contain', background: '#000' }} />
       </div>
       <div className="foot nodrag">
-        <a className="btn small" href=${data.src} download=${`video-${id}.mp4`}><${Download} size=${13} /> 下载 MP4</a>
+        <button className="btn small" onClick=${(e) => { e.stopPropagation(); downloadImageDirect(data.src, `video-${id}.${guessExt(data.src, 'mp4')}`); }}><${Download} size=${13} /> 下载 MP4</button>
       </div>
     </div>`;
 }

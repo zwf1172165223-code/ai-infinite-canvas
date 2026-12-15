@@ -4,6 +4,7 @@ import {
 } from 'lucide-react';
 import { useStore } from './store.js';
 import { html } from './nodes.js';
+import { downloadImageDirect, guessExt } from './download.js';
 
 const st = () => useStore.getState();
 
@@ -16,38 +17,12 @@ const viewCenter = () => {
   const v = st().viewport;
   return { x: (innerWidth / 2 - v.x) / v.zoom, y: (innerHeight / 2 - v.y) / v.zoom };
 };
-const extOf = (a) => {
-  if (a.type === 'videoout') return 'mp4';
-  const src = a.data?.src || '';
-  const dataMatch = /^data:image\/(\w+)/.exec(src);
-  if (dataMatch) return dataMatch[1].replace('jpeg', 'jpg');
-  const urlMatch = /\.([a-zA-Z0-9]{2,5})(?:[?#]|$)/.exec(src);
-  if (urlMatch) return urlMatch[1].toLowerCase().replace('jpeg', 'jpg');
-  return 'png';
-};
-const downloadAsset = async (a) => {
+const extOf = (a) => (a.type === 'videoout' ? guessExt(a.data?.src, 'mp4') : guessExt(a.data?.src, 'png'));
+const downloadAsset = (a) => {
   const src = a.data?.src;
   if (!src) return;
-  const filename = `${a.type === 'videoout' ? 'video' : 'image'}-${String(a.id).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 24)}.${extOf(a)}`;
-  if (/^https?:\/\//i.test(src)) {
-    try {
-      const resp = await fetch(src);
-      if (resp.ok) {
-        const blobUrl = URL.createObjectURL(await resp.blob());
-        const el = document.createElement('a');
-        el.href = blobUrl;
-        el.download = filename;
-        el.click();
-        setTimeout(() => URL.revokeObjectURL(blobUrl), 3000);
-        return;
-      }
-    } catch { /* fallback below */ }
-  }
-  const el = document.createElement('a');
-  el.href = src;
-  el.download = filename;
-  el.target = '_blank';
-  el.click();
+  const safeId = String(a.id).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 24);
+  return downloadImageDirect(src, `${a.type === 'videoout' ? 'video' : 'image'}-${safeId}.${extOf(a)}`);
 };
 
 export function Sidebar() {
