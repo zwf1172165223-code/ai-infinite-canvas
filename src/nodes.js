@@ -6,7 +6,7 @@ import {
 } from 'lucide-react';
 import { useStore, imageModelOptions, resolveImageRef, videoModelOptions, resolveVideoRef } from './store.js';
 import { fileToDataUrl, supportsImageSize } from './gemini.js';
-import { downloadImageDirect, guessExt } from './download.js';
+import { downloadImageDirect, guessExt, parseFileName, displayFileName } from './download.js';
 
 export const html = htm.bind(React.createElement);
 
@@ -21,6 +21,38 @@ const Head = ({ icon: Icon, title, color, children }) => html`
     <span className="nicon"><${Icon} size=${14} /></span><span className="ntitle">${title}</span>${children}
   </div>`;
 
+/* ---------- 可双击编辑的文件名标签 ---------- */
+function EditableFileName({ id, data, placeholder = '双击命名' }) {
+  const [editing, setEditing] = useState(false);
+  const [val, setVal] = useState('');
+  const current = displayFileName(data);
+  const start = (e) => {
+    e.stopPropagation();
+    setVal(current);
+    setEditing(true);
+  };
+  const commit = () => {
+    setEditing(false);
+    const trimmed = val.trim();
+    if (trimmed !== current) {
+      st().updateNodeData(id, parseFileName(trimmed), true);
+    }
+  };
+  if (editing) {
+    return html`<input className="fname-input nodrag" autoFocus value=${val} placeholder="输入文件名"
+      onClick=${(e) => e.stopPropagation()}
+      onChange=${(e) => setVal(e.target.value)}
+      onBlur=${commit}
+      onKeyDown=${(e) => {
+        if (e.key === 'Enter') commit();
+        else if (e.key === 'Escape') setEditing(false);
+      }} />`;
+  }
+  return html`<span className=${'fname-tag nodrag' + (current ? '' : ' muted')}
+    title=${current ? `${current}（双击修改名称）` : '双击手动命名'}
+    onDoubleClick=${start}>${current || placeholder}</span>`;
+}
+
 /* ---------- 参考图节点 ---------- */
 export function ImageNode({ id, data, selected }) {
   const ref = useRef();
@@ -29,7 +61,7 @@ export function ImageNode({ id, data, selected }) {
   const load = async (file) => {
     if (!file || !file.type.startsWith('image/')) return;
     const { src } = await fileToDataUrl(file);
-    st().updateNodeData(id, { src, name: file.name }, true);
+    st().updateNodeData(id, { src, ...parseFileName(file.name) }, true);
   };
   return html`
     <div className=${'node image-node' + (selected ? ' sel' : '') + (over ? ' over' : '')}
@@ -38,7 +70,9 @@ export function ImageNode({ id, data, selected }) {
       onDrop=${(e) => { e.preventDefault(); e.stopPropagation(); setOver(false); load(e.dataTransfer.files[0]); }}>
       ${selected && html`<${NodeResizeControl} position="bottom-right" minWidth=${160} minHeight=${180} className="resize-ctl"
         onResizeStart=${() => st().snapshot()}><span className="resize-grip" /><//>`}
-      <${Head} icon=${ImagePlus} title="参考图" color="#38bdf8" />
+      <${Head} icon=${ImagePlus} title="参考图" color="#38bdf8">
+        ${(data.src || displayFileName(data)) && html`<${EditableFileName} id=${id} data=${data} />`}
+      <//>
       <div className="img-area"
         onPointerDown=${(e) => { down.current = [e.clientX, e.clientY]; }}
         onClick=${(e) => { const [x, y] = down.current; if (Math.hypot(e.clientX - x, e.clientY - y) < 5) ref.current.click(); }}>
@@ -147,19 +181,25 @@ export function GeneratorNode({ id, data, selected }) {
 /* ---------- 结果图节点 ---------- */
 export function OutputNode({ id, data, selected }) {
   const [w, h] = (data.ratio || '1:1').split(':').map(Number);
+  const fname = displayFileName(data);
   const download = (e) => {
     e.stopPropagation();
-    downloadImageDirect(data.src, `result-${id}.${guessExt(data.src, 'png')}`);
+    downloadImageDirect(data.src, fname || `result-${id}.${guessExt(data.src, 'png')}`);
   };
+  const openPreview = () => st().setPreview({ src: data.src, fileName: fname });
   return html`
     <div className=${'node out-node' + (selected ? ' sel' : '')}>
       <${Handle} type="target" position=${Position.Left} isConnectable=${false} />
-      <${Head} icon=${CornerDownRight} title=${'结果图 · ' + (data.ratio || '')} color="#34d399" />
-      <div className="out-img" style=${{ aspectRatio: `${w} / ${h}` }} onClick=${() => st().setPreview(data.src)} title="点击查看高清大图">
+      <${Head} icon=${CornerDownRight} title=${fname ? '' : ('结果图 · ' + (data.ratio || ''))} color="#34d399">
+        ${fname
+          ? html`<${EditableFileName} id=${id} data=${data} />`
+          : html`<${EditableFileName} id=${id} data=${data} placeholder="" />`}
+      <//>
+      <div className="out-img" style=${{ aspectRatio: `${w} / ${h}` }} onClick=${openPreview} title="点击查看高清大图">
         <img src=${data.src} draggable=${false} />
       </div>
       <div className="foot nodrag">
-        <button className="btn small" onClick=${(e) => { e.stopPropagation(); st().setPreview(data.src); }}><${Maximize2} size=${13} /> 预览</button>
+        <button className="btn small" onClick=${(e) => { e.stopPropagation(); openPreview(); }}><${Maximize2} size=${13} /> 预览</button>
         <button className="btn small" onClick=${download}><${Download} size=${13} /> 下载原图</button>
       </div>
       <${Handle} type="source" position=${Position.Right} />
@@ -236,7 +276,7 @@ export function VideoOutNode({ id, data, selected }) {
         <video src=${data.src} controls loop playsInline style=${{ width: '100%', height: '100%', objectFit: 'contain', background: '#000' }} />
       </div>
       <div className="foot nodrag">
-        <button className="btn small" onClick=${(e) => { e.stopPropagation(); downloadImageDirect(data.src, `video-${id}.${guessExt(data.src, 'mp4')}`); }}><${Download} size=${13} /> 下载 MP4</button>
+        <button className="btn small" onClick=${(e) => { e.stopPropagation(); downloadImageDirect(data.src, displayFileName(data) || `video-${id}.${guessExt(data.src, 'mp4')}`); }}><${Download} size=${13} /> 下载 MP4</button>
       </div>
     </div>`;
 }

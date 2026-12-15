@@ -10,6 +10,23 @@ function triggerAnchor(href, filename) {
   document.body.removeChild(a);
 }
 
+export function stripExt(name = '') {
+  const clean = String(name || '').trim();
+  if (!clean) return '';
+  return clean.replace(/\.[a-zA-Z0-9]{1,6}$/, '') || clean;
+}
+
+export function parseFileName(rawName = '') {
+  const fileName = String(rawName || '').trim();
+  if (!fileName) return { fileName: '', baseName: '', name: '' };
+  const baseName = stripExt(fileName);
+  return { fileName, baseName, name: fileName };
+}
+
+export function displayFileName(data) {
+  return String(data?.fileName || data?.name || data?.baseName || '').trim();
+}
+
 export function guessExt(url, fallback = 'png') {
   if (!url) return fallback;
   const dm = /^data:(?:image|video)\/([a-zA-Z0-9.+-]+)/.exec(url);

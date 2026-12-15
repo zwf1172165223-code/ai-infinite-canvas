@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import { get as idbGet, set as idbSet, del as idbDel, keys as idbKeys } from 'idb-keyval';
 import { applyNodeChanges, applyEdgeChanges, addEdge } from '@xyflow/react';
 import { expandPrompt, generateImage, generateVideo, formatApiError } from './gemini.js';
+import { parseFileName, stripExt, guessExt } from './download.js';
 import {
   getSyncPassphrase, setSyncPassphrase, getSpaceKey, dehydrateNodes, pullAllDocs, pushDoc, listBucketImages, backupGeneratedImage,
 } from './cloud.js';
@@ -1314,7 +1315,7 @@ export const useStore = create((set, get) => ({
     const gen = get().nodes.find((n) => n.id === genId);
     if (!gen) return;
     const existing = get().edges.filter((e) => e.target === genId).length;
-    const id = get().addNode('image', { x: gen.position.x - 300, y: gen.position.y + existing * 40 }, { src, name }, { noSelect: true });
+    const id = get().addNode('image', { x: gen.position.x - 300, y: gen.position.y + existing * 40 }, { src, ...parseFileName(name) }, { noSelect: true });
     set({ edges: addEdge({ source: id, target: genId, sourceHandle: null, targetHandle: null, animated: true }, get().edges) });
   },
   async generateVideoNode(id) {
@@ -1345,8 +1346,10 @@ export const useStore = create((set, get) => ({
       get().snapshot();
       const nid = uid();
       const gw = cur.measured?.width ?? cur.width ?? 280;
+      const rawBase = stripExt(frame?.data?.baseName || frame?.data?.fileName || frame?.data?.name || '').replace(/_结果\d+$/, '');
+      const vMeta = rawBase ? parseFileName(`${rawBase}_视频.mp4`) : {};
       set({
-        nodes: [...get().nodes, { id: nid, type: 'videoout', position: { x: cur.position.x + gw + 140, y: cur.position.y }, width: 320, data: { src, ratio, model: r.model } }],
+        nodes: [...get().nodes, { id: nid, type: 'videoout', position: { x: cur.position.x + gw + 140, y: cur.position.y }, width: 320, data: { src, ratio, model: r.model, ...vMeta } }],
         edges: [...get().edges, { id: `e-${id}-${nid}`, source: id, target: nid, animated: true }],
       });
       get().updateNodeData(id, { status: 'idle', statusText: '', lastCount: 1 });
@@ -1409,11 +1412,18 @@ export const useStore = create((set, get) => ({
       let y = cur.position.y;
       const newNodes = [];
       const newEdges = [];
-      ok.forEach((src) => {
+      const namedRefs = imgs.filter((n) => stripExt(n.data?.baseName || n.data?.fileName || n.data?.name || ''));
+      const primaryRef = namedRefs.find((n) => n.type === 'image' && n.data?.role === '产品主体') || namedRefs[0];
+      const inheritedBase = primaryRef
+        ? stripExt(primaryRef.data.baseName || primaryRef.data.fileName || primaryRef.data.name).replace(/_结果\d+$/, '')
+        : '';
+      ok.forEach((src, idx) => {
         const nid = uid();
+        const ext = guessExt(src, 'png');
+        const outMeta = inheritedBase ? parseFileName(`${inheritedBase}_结果${idx + 1}.${ext}`) : {};
         newNodes.push({
           id: nid, type: 'output', position: { x: cur.position.x + gw + 140, y }, width: 240,
-          data: { src, ratio, prompt: text, model: r.model },
+          data: { src, ratio, prompt: text, model: r.model, ...outMeta },
         });
         newEdges.push({ id: `e-${id}-${nid}`, source: id, target: nid, animated: true });
         y += oh + 30;

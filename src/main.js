@@ -11,7 +11,7 @@ import { useStore, activeProfile, newProfile } from './store.js';
 import { html, nodeTypes, promptBatchDuplicate } from './nodes.js';
 import { fileToDataUrl, fetchAvailableModels, formatApiError } from './gemini.js';
 import { Sidebar, placeAsset } from './sidebar.js';
-import { downloadImageDirect, guessExt } from './download.js';
+import { downloadImageDirect, guessExt, parseFileName } from './download.js';
 
 const st = () => useStore.getState();
 const isTyping = (t) => t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable);
@@ -216,7 +216,7 @@ function Canvas() {
       const { src, w, h } = await fileToDataUrl(f);
       const width = 240;
       const height = w && h ? Math.min(520, Math.max(200, Math.round((width * h) / w) + 90)) : 300;
-      st().addNode('image', { x: pos.x + i * 30, y: pos.y + i * 30 }, { src, name: f.name }, { width, height });
+      st().addNode('image', { x: pos.x + i * 30, y: pos.y + i * 30 }, { src, ...parseFileName(f.name) }, { width, height });
       i++;
     }
   }, []);
@@ -333,7 +333,9 @@ function Canvas() {
 
 /* ---------- 弹窗 ---------- */
 function Lightbox() {
-  const src = useStore((s) => s.preview);
+  const preview = useStore((s) => s.preview);
+  const src = typeof preview === 'string' ? preview : preview?.src;
+  const fname = typeof preview === 'object' ? preview?.fileName : '';
   useEffect(() => {
     const h = (e) => e.key === 'Escape' && st().setPreview(null);
     window.addEventListener('keydown', h);
@@ -344,7 +346,7 @@ function Lightbox() {
     <div className="modal-bg lightbox" onClick=${() => st().setPreview(null)}>
       <img src=${src} onClick=${(e) => e.stopPropagation()} />
       <div className="lb-actions" onClick=${(e) => e.stopPropagation()}>
-        <button className="pill" onClick=${() => downloadImageDirect(src, `result.${guessExt(src, 'png')}`)}><${Download} size=${14} /> 下载原图</button>
+        <button className="pill" onClick=${() => downloadImageDirect(src, fname || `result.${guessExt(src, 'png')}`)}><${Download} size=${14} /> 下载原图</button>
         <button className="pill" onClick=${() => st().setPreview(null)}><${X} size=${14} /> 关闭 (Esc)</button>
       </div>
     </div>`;

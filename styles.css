@@ -296,3 +296,12 @@ a.btn.small { text-decoration:none; }
 .sm-upload-txt { font-size:12px; color:#a7f3d0; flex:1; min-width:200px; }
 .sm-upload-bar .btn { white-space:nowrap; border-color:rgba(52,211,153,.45); background:rgba(16,185,129,.16); color:#d1fae5; }
 .sm-upload-bar .btn:hover:not(:disabled) { background:rgba(16,185,129,.28); }
+
+/* ===== 文件名显示与双击编辑 ===== */
+.nhead { min-width:0; }
+.ntitle { flex:none; }
+.fname-tag { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:11.5px; font-weight:500; color:#cbd5e1; background:rgba(255,255,255,.06); border:1px solid rgba(255,255,255,.08); border-radius:6px; padding:2px 6px; cursor:text; text-align:left; }
+.fname-tag:hover { border-color:rgba(124,92,255,.55); color:#fff; }
+.fname-tag.muted { color:var(--mut); background:transparent; border-color:transparent; }
+.fname-input { flex:1; min-width:0; font:inherit; font-size:11.5px; color:#fff; background:rgba(15,17,24,.95); border:1px solid var(--acc); border-radius:6px; padding:2px 6px; outline:none; }
+.asset-name { position:absolute; left:0; right:0; bottom:0; padding:12px 6px 4px; font-size:11px; color:#f1f5f9; background:linear-gradient(transparent, rgba(0,0,0,.85) 55%); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; pointer-events:none; }

@@ -4,14 +4,15 @@ import {
 } from 'lucide-react';
 import { useStore } from './store.js';
 import { html } from './nodes.js';
-import { downloadImageDirect, guessExt } from './download.js';
+import { downloadImageDirect, guessExt, parseFileName, displayFileName } from './download.js';
 
 const st = () => useStore.getState();
 
 export function placeAsset(a, pos) {
-  if (a.type === 'videoout') st().addNode('videoout', pos, { src: a.data.src, ratio: a.data.ratio });
-  else if (a.cloudRecovered) st().addNode('output', pos, { src: a.data.src, ratio: a.data.ratio || '1:1', name: a.data.name, recoveredFromCloud: true });
-  else st().addNode('image', pos, { src: a.data.src, role: '产品主体' }, { height: 300 });
+  const fmeta = parseFileName(displayFileName(a.data));
+  if (a.type === 'videoout') st().addNode('videoout', pos, { src: a.data.src, ratio: a.data.ratio, ...fmeta });
+  else if (a.cloudRecovered) st().addNode('output', pos, { src: a.data.src, ratio: a.data.ratio || '1:1', ...fmeta, recoveredFromCloud: true });
+  else st().addNode('image', pos, { src: a.data.src, role: '产品主体', ...fmeta }, { height: 300 });
 }
 const viewCenter = () => {
   const v = st().viewport;
@@ -21,8 +22,9 @@ const extOf = (a) => (a.type === 'videoout' ? guessExt(a.data?.src, 'mp4') : gue
 const downloadAsset = (a) => {
   const src = a.data?.src;
   if (!src) return;
+  const fname = displayFileName(a.data);
   const safeId = String(a.id).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 24);
-  return downloadImageDirect(src, `${a.type === 'videoout' ? 'video' : 'image'}-${safeId}.${extOf(a)}`);
+  return downloadImageDirect(src, fname || `${a.type === 'videoout' ? 'video' : 'image'}-${safeId}.${extOf(a)}`);
 };
 
 export function Sidebar() {
@@ -42,7 +44,7 @@ export function Sidebar() {
     return html`<button className="sb-open" title="展开侧边栏 (Expand)" onClick=${() => st().setSidebarOpen(true)}><${PanelLeftOpen} size=${18} /></button>`;
   }
 
-  const canvasAssets = nodes.filter((n) => (n.type === 'output' || n.type === 'videoout') && n.data.src);
+  const canvasAssets = nodes.filter((n) => (n.type === 'output' || n.type === 'videoout' || n.type === 'image') && n.data?.src);
   const canvasSrcSet = new Set(canvasAssets.map((a) => a.data.src));
   const extraCloudAssets = (cloudAssets || []).filter((a) => a.data?.src && !canvasSrcSet.has(a.data.src));
   const assets = [...extraCloudAssets, ...canvasAssets];
@@ -132,17 +134,22 @@ export function Sidebar() {
             <div className="sb-assets-scroll">
               ${!assets.length && html`<div className="sb-empty">暂无素材<br/>生成的图片与视频会自动汇总在这里<br/>也可点击下方按钮扫描找回云端历史图片</div>`}
               <div className="asset-grid">
-                ${assets.map((a) => html`<div key=${a.id} className=${'asset' + (picked[a.id] ? ' picked' : '') + (a.cloudRecovered ? ' cloud-item' : '')} draggable=${true}
-                  title=${a.cloudRecovered ? `云端历史图片（${a.unreferenced ? '未引用' : '已引用'}）· 点击或拖拽放入画布` : '点击放入画布；也可拖拽到画布'}
-                  onDragStart=${(e) => { e.dataTransfer.setData('application/x-ecai-asset', a.id); e.dataTransfer.effectAllowed = 'copy'; }}
-                  onClick=${() => { const c = viewCenter(); placeAsset(a, { x: c.x - 120 + Math.random() * 40, y: c.y - 120 + Math.random() * 40 }); }}>
-                  ${a.type === 'videoout'
-                    ? html`<video src=${a.data.src} muted preload="metadata" /><span className="badge"><${Film} size=${11} /></span>`
-                    : html`<img src=${a.data.src} loading="lazy" draggable=${false} />`}
-                  ${a.cloudRecovered && html`<span className=${'cloud-tag' + (a.unreferenced ? ' unref' : '')}>${a.unreferenced ? '未引用' : '云端'}</span>`}
-                  <input type="checkbox" checked=${!!picked[a.id]} onClick=${(e) => e.stopPropagation()}
-                    onChange=${(e) => setPicked({ ...picked, [a.id]: e.target.checked })} />
-                </div>`)}
+                ${assets.map((a) => {
+                  const fname = displayFileName(a.data);
+                  const tip = (fname ? `${fname}\n` : '') + (a.cloudRecovered ? `云端历史图片（${a.unreferenced ? '未引用' : '已引用'}）· 点击或拖拽放入画布` : '点击放入画布；也可拖拽到画布');
+                  return html`<div key=${a.id} className=${'asset' + (picked[a.id] ? ' picked' : '') + (a.cloudRecovered ? ' cloud-item' : '')} draggable=${true}
+                    title=${tip}
+                    onDragStart=${(e) => { e.dataTransfer.setData('application/x-ecai-asset', a.id); e.dataTransfer.effectAllowed = 'copy'; }}
+                    onClick=${() => { const c = viewCenter(); placeAsset(a, { x: c.x - 120 + Math.random() * 40, y: c.y - 120 + Math.random() * 40 }); }}>
+                    ${a.type === 'videoout'
+                      ? html`<video src=${a.data.src} muted preload="metadata" /><span className="badge"><${Film} size=${11} /></span>`
+                      : html`<img src=${a.data.src} loading="lazy" draggable=${false} />`}
+                    ${a.cloudRecovered && html`<span className=${'cloud-tag' + (a.unreferenced ? ' unref' : '')}>${a.unreferenced ? '未引用' : '云端'}</span>`}
+                    ${fname && html`<div className="asset-name" title=${fname}>${fname}</div>`}
+                    <input type="checkbox" checked=${!!picked[a.id]} onClick=${(e) => e.stopPropagation()}
+                      onChange=${(e) => setPicked({ ...picked, [a.id]: e.target.checked })} />
+                  </div>`;
+                })}
               </div>
             </div>
             <div className="sb-footer">
