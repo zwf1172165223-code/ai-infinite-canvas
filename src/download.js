@@ -94,3 +94,70 @@ export async function downloadImageDirect(url, filename = 'image.png') {
     setTimeout(() => URL.revokeObjectURL(objUrl), 5000);
   }
 }
+
+async function fetchMediaBlob(url) {
+  if (!url) return null;
+  if (url.startsWith('data:')) {
+    const r = await fetch(url);
+    return r.blob();
+  }
+  try {
+    const r = await fetch(url, { mode: 'cors' });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    return await r.blob();
+  } catch {
+    return canvasToBlobFallback(url);
+  }
+}
+
+function uniqueZipName(rawName, used) {
+  const safe = (rawName || 'result.png').replace(/[\\/:*?"<>|]+/g, '_');
+  if (!used.has(safe.toLowerCase())) {
+    used.add(safe.toLowerCase());
+    return safe;
+  }
+  const m = /^(.*?)(\.[a-zA-Z0-9]{1,6})$/.exec(safe);
+  const base = m ? m[1] : safe;
+  const ext = m ? m[2] : '';
+  let i = 2;
+  while (used.has(`${base}_${i}${ext}`.toLowerCase())) i++;
+  const finalName = `${base}_${i}${ext}`;
+  used.add(finalName.toLowerCase());
+  return finalName;
+}
+
+/** 将多张结果图按各自继承的文件名打包为 .zip 压缩包直接下载（重名自动追加序号） */
+export async function downloadImagesAsZip(items, zipName = '结果图打包.zip') {
+  const list = (items || []).filter((x) => x?.src);
+  if (!list.length) return 0;
+  const mod = await import('https://esm.sh/jszip@3.10.1');
+  const JSZip = mod.default || mod;
+  const zip = new JSZip();
+  const used = new Set();
+  let added = 0;
+
+  for (let idx = 0; idx < list.length; idx++) {
+    const item = list[idx];
+    try {
+      const blob = await fetchMediaBlob(item.src);
+      if (!blob) continue;
+      const fallback = `result_${idx + 1}.${guessExt(item.src, 'png')}`;
+      const raw = normalizeFilename(item.fileName || fallback, blob.type, item.src);
+      const name = uniqueZipName(raw, used);
+      zip.file(name, blob);
+      added++;
+    } catch (e) {
+      console.warn('[ZIP Pack Skip]', item.fileName || item.id, e);
+    }
+  }
+  if (!added) throw new Error('未能获取到任何可打包的原图文件');
+  const zipBlob = await zip.generateAsync({ type: 'blob' });
+  const safeZip = zipName.endsWith('.zip') ? zipName : `${zipName}.zip`;
+  const objUrl = URL.createObjectURL(zipBlob);
+  try {
+    triggerAnchor(objUrl, safeZip.replace(/[\\/:*?"<>|]+/g, '_'));
+  } finally {
+    setTimeout(() => URL.revokeObjectURL(objUrl), 8000);
+  }
+  return added;
+}

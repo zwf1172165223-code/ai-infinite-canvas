@@ -5,13 +5,13 @@ import {
 } from '@xyflow/react';
 import {
   MousePointer2, Hand, ImagePlus, MessageSquareText, Sparkles, LayoutGrid, Undo2, Redo2, Settings, Plus,
-  Pencil, Trash2, X, Download, KeyRound, Search, Upload, Film, RefreshCw, Loader2, Cloud, CloudOff, Copy, CopyPlus, ClipboardPaste, Eye, EyeOff,
+  Pencil, Trash2, X, Download, KeyRound, Search, Upload, Film, RefreshCw, Loader2, Cloud, CloudOff, Copy, CopyPlus, ClipboardPaste, Eye, EyeOff, Package,
 } from 'lucide-react';
 import { useStore, activeProfile, newProfile } from './store.js';
 import { html, nodeTypes, promptBatchDuplicate } from './nodes.js';
 import { fileToDataUrl, fetchAvailableModels, formatApiError } from './gemini.js';
 import { Sidebar, placeAsset } from './sidebar.js';
-import { downloadImageDirect, guessExt, parseFileName } from './download.js';
+import { downloadImageDirect, downloadImagesAsZip, guessExt, parseFileName, displayFileName } from './download.js';
 
 const st = () => useStore.getState();
 const isTyping = (t) => t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable);
@@ -230,19 +230,43 @@ function PairModal({ open, onClose }) {
 /* ---------- 多选悬浮操作栏 ---------- */
 function SelectionBar({ onOpenPair }) {
   const nodes = useStore((s) => s.nodes);
+  const projects = useStore((s) => s.projects);
+  const currentId = useStore((s) => s.currentId);
+  const [zipping, setZipping] = useState(false);
   const sel = nodes.filter((n) => n.selected);
   const selImages = sel.filter((n) => n.type === 'image');
+  const selOutputs = sel.filter((n) => n.type === 'output' && n.data?.src);
   const allGens = nodes.filter((n) => n.type === 'generator');
   if (sel.length < 2) return null;
+  const curName = projects.find((p) => p.id === currentId)?.name || '画布';
   const handlePair = () => {
     if (!allGens.length) st().batchPairGenerators(null);
     else onOpenPair();
+  };
+  const handleZipSelected = async () => {
+    if (!selOutputs.length || zipping) return;
+    setZipping(true);
+    try {
+      const items = selOutputs.map((n) => ({
+        id: n.id,
+        src: n.data.src,
+        fileName: displayFileName(n.data),
+      }));
+      await downloadImagesAsZip(items, `${curName}_选中结果图(${items.length}张).zip`);
+    } catch (e) {
+      alert('打包下载失败：' + (e.message || e));
+    } finally {
+      setZipping(false);
+    }
   };
   return html`
     <div className="sel-bar">
       <span className="sel-cnt">已选 ${sel.length} 个节点</span>
       ${selImages.length > 0 && html`<button className="accent-btn" onClick=${handlePair} title="为每张选中的参考图在右侧生成全新生图器并连线">
         <${Sparkles} size=${14} /> 批量配对生图器 (${selImages.length})
+      </button>`}
+      ${selOutputs.length > 0 && html`<button className="accent-btn" disabled=${zipping} onClick=${handleZipSelected} title="将选中的结果图按各自文件名打包为 ZIP 原图下载">
+        ${zipping ? html`<${Loader2} size=${14} className="spin" /> 打包中…` : html`<${Package} size=${14} /> 打包下载选中原图 (${selOutputs.length} 张)`}
       </button>`}
       <button onClick=${() => st().copySelected()} title="复制整组 (Ctrl+C)"><${Copy} size=${14} /> 复制</button>
       <button onClick=${() => st().duplicateSelection(1, 'offset')} title="快速副本 (Ctrl+D)"><${Copy} size=${14} /> 副本</button>
@@ -446,22 +470,58 @@ function SyncModeModal() {
   const syncResult = useStore((s) => s.syncResult);
   const cloudPreview = useStore((s) => s.cloudPreview);
   const projects = useStore((s) => s.projects);
+  const currentId = useStore((s) => s.currentId);
   const [pass, setPass] = useState(syncKey);
   const [showPass, setShowPass] = useState(false);
   const [activeAction, setActiveAction] = useState('');
+  const [localStats, setLocalStats] = useState([]);
+  const [selLocal, setSelLocal] = useState({});
+  const [selCloud, setSelCloud] = useState({});
+
+  const refreshLocalStats = useCallback(async (initSelect = false) => {
+    const list = await st().getLocalProjectStats();
+    setLocalStats(list);
+    if (initSelect) {
+      const cur = list.find((x) => x.isCurrent) || list[0];
+      setSelLocal(cur ? { [cur.id]: true } : {});
+    }
+  }, []);
 
   useEffect(() => {
     if (open) {
       setPass(syncKey);
       setShowPass(false);
       setActiveAction('');
+      refreshLocalStats(true);
     }
-  }, [open, syncKey]);
+  }, [open, syncKey, refreshLocalStats]);
+
+  useEffect(() => {
+    if (open) refreshLocalStats(false);
+  }, [projects, open, refreshLocalStats]);
+
+  useEffect(() => {
+    const cList = cloudPreview?.projects || [];
+    if (!cList.length) {
+      setSelCloud({});
+      return;
+    }
+    setSelCloud((prev) => {
+      const next = {};
+      const hasPrev = Object.keys(prev).some((k) => prev[k] && cList.some((c) => c.id === k));
+      cList.forEach((c) => { next[c.id] = hasPrev ? !!prev[c.id] : true; });
+      return next;
+    });
+  }, [cloudPreview?.projects]);
 
   if (!open) return null;
   const busy = syncStatus === 'syncing';
   const close = () => !busy && st().setSyncModalOpen(false);
   const cleanPass = pass.trim();
+
+  const localIds = localStats.filter((p) => selLocal[p.id]).map((p) => p.id);
+  const cloudList = cloudPreview?.projects || [];
+  const cloudIds = cloudList.filter((p) => selCloud[p.id]).map((p) => p.id);
 
   const runAction = async (mode, fn) => {
     if (!cleanPass) {
@@ -471,6 +531,7 @@ function SyncModeModal() {
     setActiveAction(mode);
     try {
       await fn(cleanPass);
+      await refreshLocalStats(false);
     } catch {
       // 错误信息已写入 store.syncError
     } finally {
@@ -478,16 +539,20 @@ function SyncModeModal() {
     }
   };
 
+  const handleDeleteCloud = async (ids, label) => {
+    if (!ids.length) return;
+    const ok = confirm(`确定从云端 Supabase 空间删除 ${label}？\n\n（仅删除云端副本，当前电脑本地画布不受任何影响）`);
+    if (!ok) return;
+    await runAction('delete-cloud', (k) => st().deleteCloudProjects(k, ids));
+  };
+
   return html`
     <div className="modal-bg conflict-bg" onClick=${close}>
-      <div className="modal sync-mode-modal" onClick=${(e) => e.stopPropagation()}>
+      <div className="modal sync-mode-modal wide-sync" onClick=${(e) => e.stopPropagation()}>
         <div className="sm-head">
-          <h3><${Cloud} size=${18} style=${{ color: '#7dd3fc' }} /> 云同步模式选择（纯本地优先）</h3>
+          <h3><${Cloud} size=${18} style=${{ color: '#7dd3fc' }} /> 云同步中心（按画布精选同步 · 纯本地优先）</h3>
           <button className="icon-btn" disabled=${busy} title="关闭" onClick=${close}><${X} size=${15} /></button>
         </div>
-        <p className="muted" style=${{ margin: 0, lineHeight: 1.55 }}>
-          系统已彻底关闭后台自动拉取覆盖。平时编辑与改名仅保存在本地 IndexedDB，只有在你主动点击下方按钮时才会执行对应同步操作。
-        </p>
 
         <div className="field">
           <span>云同步空间口令（多台电脑填同一口令）</span>
@@ -504,77 +569,114 @@ function SyncModeModal() {
             </div>
             <button className="btn" disabled=${busy || !cleanPass}
               onClick=${() => { st().setSyncKey(cleanPass); st().peekCloudSummary(cleanPass); }}>
-              <${RefreshCw} size=${13} /> 查看云端
+              <${RefreshCw} size=${13} /> 读取云端列表
             </button>
           </div>
         </div>
 
-        <div className="conflict-cards">
+        <div className="conflict-cards sync-pick-grid">
           <div className="conflict-card local">
-            <div className="cc-title">当前本地画布</div>
-            <div className="cc-stat"><b>${projects.length}</b> 个画布</div>
-            <div className="cc-time" title=${projects.map((p) => p.name).join('、')}>
-              ${projects.map((p) => p.name).slice(0, 3).join('、')}${projects.length > 3 ? ` 等 ${projects.length} 个` : ''}
+            <div className="cc-head">
+              <div className="cc-title">当前本地画布（已选 ${localIds.length}/${localStats.length}）</div>
+              <div className="cc-quick">
+                <button className="mini-pill" onClick=${() => setSelLocal(Object.fromEntries(localStats.map((p) => [p.id, true])))}>全选</button>
+                <button className="mini-pill" onClick=${() => setSelLocal({})}>取消全选</button>
+                <button className="mini-pill" onClick=${() => setSelLocal(currentId ? { [currentId]: true } : {})}>仅选当前</button>
+              </div>
+            </div>
+            <div className="sync-proj-list">
+              ${localStats.map((p) => html`<label key=${p.id} className=${'sync-proj-row' + (selLocal[p.id] ? ' on' : '')}>
+                <input type="checkbox" checked=${!!selLocal[p.id]}
+                  onChange=${(e) => setSelLocal({ ...selLocal, [p.id]: e.target.checked })} />
+                <span className="sp-main">
+                  <span className="sp-name" title=${p.name}>${p.name}${p.isCurrent ? html`<em className="sp-cur">当前</em>` : ''}</span>
+                  <span className="sp-meta">${p.nodeCount} 节点 · ${fmtTime(p.updatedAt)}</span>
+                </span>
+              </label>`)}
             </div>
           </div>
+
           <div className="conflict-card cloud">
-            <div className="cc-title">云端 Supabase 空间</div>
+            <div className="cc-head">
+              <div className="cc-title">云端 Supabase 空间${cloudList.length ? `（已选 ${cloudIds.length}/${cloudList.length}）` : ''}</div>
+              ${cloudList.length > 0 && html`<div className="cc-quick">
+                <button className="mini-pill" onClick=${() => setSelCloud(Object.fromEntries(cloudList.map((p) => [p.id, true])))}>全选</button>
+                <button className="mini-pill" onClick=${() => setSelCloud({})}>取消全选</button>
+                <button className="mini-pill danger" disabled=${busy || !cloudIds.length}
+                  onClick=${() => handleDeleteCloud(cloudIds, `选中的 ${cloudIds.length} 个云端画布`)}>删除选中 (${cloudIds.length})</button>
+              </div>`}
+            </div>
             ${!cleanPass
-              ? html`<div className="cc-time">填写口令并点击「查看云端」预览概况</div>`
+              ? html`<div className="cc-time">填写口令并点击「读取云端列表」查看云端画布</div>`
               : cloudPreview?.loading
-                ? html`<div className="cc-time"><${Loader2} size=${12} className="spin" style=${{ verticalAlign: '-2px', marginRight: 4 }} />正在读取云端概况…</div>`
+                ? html`<div className="cc-time"><${Loader2} size=${12} className="spin" style=${{ verticalAlign: '-2px', marginRight: 4 }} />正在读取云端画布列表…</div>`
                 : cloudPreview?.error
                   ? html`<div className="cc-time" style=${{ color: '#fca5a5' }}>读取失败：${cloudPreview.error}</div>`
-                  : cloudPreview
-                    ? html`
-                        <div className="cc-stat"><b>${cloudPreview.projectCount}</b> 个画布 · <b>${cloudPreview.totalNodes}</b> 个节点</div>
-                        <div className="cc-time">最新更新：${fmtTime(cloudPreview.latestUpdatedAt)}</div>
-                      `
-                    : html`<div className="cc-time">点击「查看云端」预览当前空间内容</div>`}
+                  : cloudList.length > 0
+                    ? html`<div className="sync-proj-list">
+                        ${cloudList.map((p) => html`<div key=${p.id} className=${'sync-proj-row' + (selCloud[p.id] ? ' on' : '')}
+                          onClick=${() => setSelCloud({ ...selCloud, [p.id]: !selCloud[p.id] })}>
+                          <input type="checkbox" checked=${!!selCloud[p.id]} onClick=${(e) => e.stopPropagation()}
+                            onChange=${(e) => setSelCloud({ ...selCloud, [p.id]: e.target.checked })} />
+                          <span className="sp-main">
+                            <span className="sp-name" title=${p.name}>${p.name}</span>
+                            <span className="sp-meta">${p.nodeCount} 节点 · ${fmtTime(p.updatedAt)}</span>
+                          </span>
+                          <button className="sp-del" disabled=${busy} title="仅从云端删除此画布"
+                            onClick=${(e) => { e.stopPropagation(); handleDeleteCloud([p.id], `云端画布「${p.name}」`); }}>
+                            <${Trash2} size=${13} />
+                          </button>
+                        </div>`)}
+                      </div>`
+                    : cloudPreview
+                      ? html`<div className="cc-time">云端空间暂无画布，可在左侧勾选本地画布点击上传</div>`
+                      : html`<div className="cc-time">点击「读取云端列表」查看并管理云端画布</div>`}
           </div>
+        </div>
+
+        <div className="sm-upload-bar">
+          <div className="sm-upload-txt">
+            <b>精选增量上传（Upsert）：</b>仅上传左侧勾选的画布，保留云端已有其他画布不被清空；若云端同 ID 节点更多将先弹窗提醒。
+          </div>
+          <button className="btn primary" disabled=${busy || !cleanPass || !localIds.length}
+            onClick=${() => runAction('upload', (k) => st().syncUploadLocalToCloud(k, localIds))}>
+            ${activeAction === 'upload' ? html`<${Loader2} size=${14} className="spin" /> 上传中…` : html`<${Upload} size=${14} /> 仅将勾选的本地画布上传到云端 (${localIds.length} 个)`}
+          </button>
         </div>
 
         <div className="sm-options">
           <div className="sm-opt">
             <div className="sm-opt-body">
-              <div className="sm-opt-title">选项一：云端拉取为独立新画布（不覆盖本地）</div>
+              <div className="sm-opt-title">拉取勾选云端画布为独立新画布（不覆盖本地）</div>
               <div className="sm-opt-desc">
-                从云端拉取的所有画布将生成全新独立 ID，名称自动加上 <code>[云端] </code> 前缀并追加到本地项目列表。当前本地所有画布、名称与节点保持 100% 原封不动，互不关联。
+                仅将右侧勾选的云端画布生成新 ID 并加 <code>[云端] </code> 前缀追加到本地列表，本地原有画布 100% 不改动。
               </div>
             </div>
-            <button className="btn accent sm-opt-btn" disabled=${busy || !cleanPass}
-              onClick=${() => runAction('independent', (k) => st().syncPullAsIndependent(k))}>
-              ${activeAction === 'independent' ? html`<${Loader2} size=${14} className="spin" /> 拉取中…` : '拉取为独立新画布'}
+            <button className="btn accent sm-opt-btn" disabled=${busy || !cleanPass || (cloudList.length > 0 && !cloudIds.length)}
+              onClick=${() => runAction('independent', (k) => st().syncPullAsIndependent(k, cloudList.length ? cloudIds : null))}>
+              ${activeAction === 'independent' ? html`<${Loader2} size=${14} className="spin" /> 拉取中…` : `拉取勾选为独立画布${cloudList.length ? ` (${cloudIds.length})` : ''}`}
             </button>
           </div>
 
           <div className="sm-opt">
             <div className="sm-opt-body">
-              <div className="sm-opt-title">选项二：与本地画布合并为一个列表（双向合成）</div>
+              <div className="sm-opt-title">双向合并勾选画布（零丢失）</div>
               <div className="sm-opt-desc">
-                保留并上传本地独有画布，拉取云端独有画布；同 ID 画布如有差异，保留节点数较多或更新时间较新的版本为主画布，另一版本自动另存为 <code>[备份副本]</code>，确保两边零丢失。
+                仅合并左右两侧勾选的画布；未勾选的废画布不会上传也不会被拉取，同 ID 差异自动另存 <code>[备份副本]</code>。
               </div>
             </div>
-            <button className="btn primary sm-opt-btn" disabled=${busy || !cleanPass}
-              onClick=${() => runAction('merge', (k) => st().syncMergeBidirectional(k))}>
-              ${activeAction === 'merge' ? html`<${Loader2} size=${14} className="spin" /> 合并中…` : '双向合并为一个列表'}
+            <button className="btn sm-opt-btn" disabled=${busy || !cleanPass || (!localIds.length && !cloudIds.length)}
+              onClick=${() => runAction('merge', (k) => st().syncMergeBidirectional(k, { localIds, cloudIds: cloudList.length ? cloudIds : null }))}>
+              ${activeAction === 'merge' ? html`<${Loader2} size=${14} className="spin" /> 合并中…` : '双向合并勾选画布'}
             </button>
           </div>
-        </div>
-
-        <div className="sm-upload-bar">
-          <div className="sm-upload-txt">只想把当前电脑的画布安全存一份到云端？（绝不拉取、绝不改动本地数据）</div>
-          <button className="btn" disabled=${busy || !cleanPass}
-            onClick=${() => runAction('upload', (k) => st().syncUploadLocalToCloud(k))}>
-            ${activeAction === 'upload' ? html`<${Loader2} size=${14} className="spin" /> 上传中…` : html`<${Upload} size=${14} /> 仅将当前本地上传备份到云端`}
-          </button>
         </div>
 
         ${syncResult?.text && html`<div className="ok-msg">${syncResult.text}</div>`}
         ${syncError && html`<div className="err">同步提示：${syncError}</div>`}
 
         <div className="row" style=${{ alignItems: 'center' }}>
-          <span className="muted" style=${{ fontSize: 11.5 }}>写入本地前将自动备份完整快照（最近 5 份），随时可在「API 设置」一键还原。</span>
+          <span className="muted" style=${{ fontSize: 11.5 }}>写入本地前自动备份快照（最近 5 份），随时可在「API 设置」一键还原。</span>
           <span className="grow" />
           <button className="btn" disabled=${busy} onClick=${close}>关闭</button>
         </div>

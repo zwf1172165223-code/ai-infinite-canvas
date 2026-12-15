@@ -192,7 +192,7 @@ export function GeneratorNode({ id, data, selected }) {
                 for (const f of e.target.files) { const { src } = await fileToDataUrl(f); st().addRefTo(id, src, f.name); }
                 e.target.value = '';
               }} />
-            <${ImeField} as="textarea" rows=${3} value=${data.prompt || ''} placeholder="描述想生成的画面，或连接提示词 / 参考图节点后生成。"
+            <${ImeField} key=${id} as="textarea" rows=${3} value=${data.prompt || ''} placeholder="描述想生成的画面，或连接提示词 / 参考图节点后生成。"
               onFocus=${() => st().snapshot()}
               onCommit=${(prompt) => st().updateNodeData(id, { prompt, error: '' })} />
           </div>
@@ -284,7 +284,7 @@ export function VideoGenNode({ id, data, selected }) {
                 if (f) { const { src } = await fileToDataUrl(f); st().addRefTo(id, src, f.name); }
                 e.target.value = '';
               }} />
-            <${ImeField} as="textarea" rows=${3} value=${data.prompt || ''} placeholder="描述主体动作、镜头运动、节奏与氛围；连接的参考图将作为首帧。"
+            <${ImeField} key=${id} as="textarea" rows=${3} value=${data.prompt || ''} placeholder="描述主体动作、镜头运动、节奏与氛围；连接的参考图将作为首帧。"
               onFocus=${() => st().snapshot()}
               onCommit=${(prompt) => st().updateNodeData(id, { prompt, error: '' })} />
           </div>

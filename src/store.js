@@ -4,7 +4,7 @@ import { applyNodeChanges, applyEdgeChanges, addEdge } from '@xyflow/react';
 import { expandPrompt, generateImage, generateVideo, formatApiError } from './gemini.js';
 import { parseFileName, stripExt, guessExt, naturalCompare } from './download.js';
 import {
-  getSyncPassphrase, setSyncPassphrase, getSpaceKey, dehydrateNodes, pullAllDocs, pushDoc, listBucketImages, backupGeneratedImage,
+  getSyncPassphrase, setSyncPassphrase, getSpaceKey, dehydrateNodes, pullAllDocs, pushDoc, deleteDoc, listBucketImages, backupGeneratedImage,
 } from './cloud.js';
 
 const uid = () => crypto.randomUUID().slice(0, 8);
@@ -384,6 +384,25 @@ export const useStore = create((set, get) => ({
     const metas = await get().refreshLocalBackups();
     return { restored: target, backups: metas };
   },
+  /** 读取本地所有画布的统计信息（名称、节点数、更新时间），用于勾选同步面板 */
+  async getLocalProjectStats() {
+    await get().saveNow();
+    const s = get();
+    const list = await Promise.all(
+      (s.projects || []).map(async (p) => {
+        const data = p.id === s.currentId ? { nodes: s.nodes } : (await idbGet('p:' + p.id));
+        return {
+          id: p.id,
+          name: p.name || '未命名画布',
+          group: p.group || '',
+          nodeCount: (data?.nodes || []).length,
+          updatedAt: Number(p.updatedAt || 0),
+          isCurrent: p.id === s.currentId,
+        };
+      }),
+    );
+    return list;
+  },
   /** 只读预览云端画布概况（绝不修改任何本地或云端数据） */
   async peekCloudSummary(overridePass) {
     const key = (overridePass ?? get().syncKey).trim();
@@ -398,34 +417,77 @@ export const useStore = create((set, get) => ({
       const cloudProjects = docs.meta?.payload?.projects || [];
       let totalNodes = 0;
       let latestUpdatedAt = 0;
-      for (const cp of cloudProjects) {
+      const items = cloudProjects.map((cp) => {
         const cdoc = docs['p:' + cp.id];
-        totalNodes += (cdoc?.payload?.nodes || []).length;
+        const nodeCount = (cdoc?.payload?.nodes || []).length;
+        totalNodes += nodeCount;
         const ts = Math.max(Number(cdoc?.updated_at || 0), Number(cp?.updatedAt || 0));
         if (ts > latestUpdatedAt) latestUpdatedAt = ts;
-      }
+        return {
+          id: cp.id,
+          name: cp.name || '未命名画布',
+          group: cp.group || '',
+          nodeCount,
+          updatedAt: ts,
+        };
+      });
       const info = {
         loading: false,
         projectCount: cloudProjects.length,
         totalNodes,
         latestUpdatedAt,
-        projectNames: cloudProjects.map((p) => p.name || '未命名画布'),
+        projectNames: items.map((p) => p.name),
+        projects: items,
         error: '',
       };
       set({ cloudPreview: info });
       return info;
     } catch (e) {
-      const info = { loading: false, projectCount: 0, totalNodes: 0, latestUpdatedAt: 0, projectNames: [], error: e.message || '读取云端概况失败' };
+      const info = { loading: false, projectCount: 0, totalNodes: 0, latestUpdatedAt: 0, projectNames: [], projects: [], error: e.message || '读取云端概况失败' };
       set({ cloudPreview: info });
       return info;
     }
   },
+  /** 批量删除云端不需要的旧废画布（同步更新云端 meta，绝不影响本地） */
+  async deleteCloudProjects(overridePass, ids = []) {
+    const clean = overridePass !== undefined ? setSyncPassphrase(overridePass) : get().syncKey;
+    if (!clean) throw new Error('请先填写云同步空间口令');
+    const idSet = new Set((ids || []).filter(Boolean));
+    if (!idSet.size) return 0;
+
+    set({ syncStatus: 'syncing', syncError: '', syncResult: null });
+    try {
+      const spaceKey = await getSpaceKey(clean);
+      const docs = await pullAllDocs(spaceKey);
+      const cloudProjects = docs.meta?.payload?.projects || [];
+      for (const id of idSet) {
+        await deleteDoc(spaceKey, 'p:' + id);
+      }
+      const nextCloudProjects = cloudProjects.filter((p) => !idSet.has(p.id));
+      const nextCurrentId =
+        docs.meta?.payload?.currentId && nextCloudProjects.some((p) => p.id === docs.meta.payload.currentId)
+          ? docs.meta.payload.currentId
+          : (nextCloudProjects[0]?.id || null);
+      await pushDoc(spaceKey, 'meta', { projects: nextCloudProjects, currentId: nextCurrentId }, Date.now());
+      const res = {
+        mode: 'delete-cloud',
+        deletedCount: idSet.size,
+        text: `已从云端空间清理 ${idSet.size} 个画布，云端剩余 ${nextCloudProjects.length} 个画布（本地画布未受影响）。`,
+      };
+      set({ syncStatus: 'ok', syncError: '', syncResult: res, lastSyncAt: Date.now() });
+      await get().peekCloudSummary(clean).catch(() => {});
+      return idSet.size;
+    } catch (e) {
+      console.error('[Delete Cloud Projects Error]', e);
+      set({ syncStatus: 'error', syncError: e.message || '删除云端画布失败' });
+      throw e;
+    }
+  },
   /**
    * 选项一：【云端拉取为独立新画布（不覆盖本地）】
-   * 云端所有画布生成全新独立 ID，名称前自动加上 `[云端] ` 前缀并追加到本地列表末尾；
-   * 当前本地所有画布、名称、节点与激活画布保持 100% 原封不动。
+   * 支持按 selectedCloudIds 精选拉取；未传则拉取全部。
    */
-  async syncPullAsIndependent(overridePass) {
+  async syncPullAsIndependent(overridePass, selectedCloudIds = null) {
     const clean = overridePass !== undefined ? setSyncPassphrase(overridePass) : get().syncKey;
     if (!clean) throw new Error('请先填写云同步空间口令');
     if (clean !== get().syncKey) set({ syncKey: clean });
@@ -435,10 +497,12 @@ export const useStore = create((set, get) => ({
       await get().saveNow();
       const spaceKey = await getSpaceKey(clean);
       const docs = await pullAllDocs(spaceKey);
-      const cloudProjects = docs.meta?.payload?.projects || [];
+      const allCloudProjects = docs.meta?.payload?.projects || [];
+      const pickSet = Array.isArray(selectedCloudIds) ? new Set(selectedCloudIds) : null;
+      const cloudProjects = pickSet ? allCloudProjects.filter((p) => pickSet.has(p.id)) : allCloudProjects;
 
       if (!cloudProjects.length) {
-        const res = { mode: 'independent', importedCount: 0, text: '云端当前空间暂无画布数据，本地保持原封不动。' };
+        const res = { mode: 'independent', importedCount: 0, text: pickSet ? '请先在右侧勾选至少一个要拉取的云端画布。' : '云端当前空间暂无画布数据，本地保持原封不动。' };
         set({ syncStatus: 'ok', syncResult: res, lastSyncAt: Date.now() });
         return res;
       }
@@ -500,11 +564,9 @@ export const useStore = create((set, get) => ({
   },
   /**
    * 选项二：【与本地画布合并为一个列表（双向合成）】
-   * - 本地独有画布保留并上传云端；
-   * - 云端独有画布拉取到本地；
-   * - 同 ID 画布存在差异时：保留节点数较多或 updatedAt 较新的版本作为主画布，另一版本自动另存为 `[备份副本]`，零丢失。
+   * 支持按 { localIds, cloudIds } 精选合并：未勾选的本地画布不上传、未勾选的云端画布不拉取且保留在云端。
    */
-  async syncMergeBidirectional(overridePass) {
+  async syncMergeBidirectional(overridePass, { localIds = null, cloudIds = null } = {}) {
     const clean = overridePass !== undefined ? setSyncPassphrase(overridePass) : get().syncKey;
     if (!clean) throw new Error('请先填写云同步空间口令');
     if (clean !== get().syncKey) set({ syncKey: clean });
@@ -515,16 +577,29 @@ export const useStore = create((set, get) => ({
       const spaceKey = await getSpaceKey(clean);
       const docs = await pullAllDocs(spaceKey);
       const localFull = await collectLocalFullState(get());
-      const localProjects = localFull.meta.projects || [];
-      const cloudProjects = docs.meta?.payload?.projects || [];
+      const allLocalProjects = localFull.meta.projects || [];
+      const allCloudProjects = docs.meta?.payload?.projects || [];
+      const localPickSet = Array.isArray(localIds) ? new Set(localIds) : null;
+      const cloudPickSet = Array.isArray(cloudIds) ? new Set(cloudIds) : null;
+
+      const selectedLocal = localPickSet ? allLocalProjects.filter((p) => localPickSet.has(p.id)) : allLocalProjects;
+      const selectedCloud = cloudPickSet ? allCloudProjects.filter((p) => cloudPickSet.has(p.id)) : allCloudProjects;
+      const unselectedLocal = localPickSet ? allLocalProjects.filter((p) => !localPickSet.has(p.id)) : [];
+      const unselectedCloud = cloudPickSet ? allCloudProjects.filter((p) => !cloudPickSet.has(p.id)) : [];
+
+      if (!selectedLocal.length && !selectedCloud.length) {
+        const res = { mode: 'merge', text: '请至少勾选一个本地画布或云端画布再执行合并。' };
+        set({ syncStatus: 'ok', syncResult: res, lastSyncAt: Date.now() });
+        return res;
+      }
 
       // 写入本地 IndexedDB 前，强制先拍完整本地快照
       await get().backupLocalBeforeSync('双向合并同步前自动备份');
 
-      const localById = new Map(localProjects.map((p) => [p.id, p]));
-      const cloudById = new Map(cloudProjects.map((p) => [p.id, p]));
+      const localById = new Map(selectedLocal.map((p) => [p.id, p]));
+      const cloudById = new Map(selectedCloud.map((p) => [p.id, p]));
       const allIds = [...new Set([...localById.keys(), ...cloudById.keys()])];
-      const usedIds = new Set(allIds);
+      const usedIds = new Set([...allLocalProjects.map((p) => p.id), ...allCloudProjects.map((p) => p.id)]);
       const nextUid = () => {
         let id = uid();
         while (usedIds.has(id)) id = uid();
@@ -532,7 +607,7 @@ export const useStore = create((set, get) => ({
         return id;
       };
 
-      const mergedProjects = [];
+      const mergedSelected = [];
       const toUpload = []; // [{ project, payload }]
       let localOnlyCount = 0;
       let cloudOnlyCount = 0;
@@ -554,25 +629,22 @@ export const useStore = create((set, get) => ({
             }
           : { nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } };
 
-        // 1. 仅本地存在 -> 保留并上传云端
         if (lp && !cp && !cdoc) {
           localOnlyCount++;
           await idbSet('p:' + lp.id, ldata);
-          mergedProjects.push(lp);
+          mergedSelected.push(lp);
           toUpload.push({ project: lp, payload: ldata });
           continue;
         }
 
-        // 2. 仅云端存在 -> 拉取到本地
         if (!lp && (cp || cdoc)) {
           cloudOnlyCount++;
           const nextProj = cp || { id, name: '未命名画布', updatedAt: Number(cdoc?.updated_at || now) };
           await idbSet('p:' + nextProj.id, cdata);
-          mergedProjects.push(nextProj);
+          mergedSelected.push(nextProj);
           continue;
         }
 
-        // 3. 同 ID 双方均存在
         const lNodes = (ldata.nodes || []).length;
         const cNodes = (cdata.nodes || []).length;
         const lTime = Number(lp?.updatedAt || 0);
@@ -582,11 +654,10 @@ export const useStore = create((set, get) => ({
 
         if (sameContent && sameMeta) {
           const keepProj = lTime >= cTime ? lp : cp;
-          mergedProjects.push(keepProj);
+          mergedSelected.push(keepProj);
           continue;
         }
 
-        // 存在差异：优先保留节点数较多者为主画布；节点数相同时保留 updatedAt 较新者为主画布
         const localWins = lNodes !== cNodes ? lNodes > cNodes : lTime >= cTime;
         const winnerMeta = {
           ...(localWins ? lp : cp),
@@ -598,11 +669,10 @@ export const useStore = create((set, get) => ({
         const loserData = localWins ? cdata : ldata;
 
         await idbSet('p:' + id, winnerData);
-        mergedProjects.push(winnerMeta);
+        mergedSelected.push(winnerMeta);
         toUpload.push({ project: winnerMeta, payload: winnerData });
         if (id === currentId && !localWins) reloadCurrent = true;
 
-        // 另一版本自动另存为 [备份副本]，确保两边内容零丢失
         const copyId = nextUid();
         const loserBaseName = (loserMeta?.name || winnerMeta.name || '未命名画布').replace(/\s*\[备份副本\]$/, '');
         const copyMeta = {
@@ -612,22 +682,32 @@ export const useStore = create((set, get) => ({
           updatedAt: now,
         };
         await idbSet('p:' + copyId, loserData);
-        mergedProjects.push(copyMeta);
+        mergedSelected.push(copyMeta);
         toUpload.push({ project: copyMeta, payload: loserData });
         backupCopyCount++;
       }
 
+      // 本地最终列表 = 合并后的选中项 + 未勾选的本地画布（去重）
+      const localFinalMap = new Map();
+      for (const p of unselectedLocal) localFinalMap.set(p.id, p);
+      for (const p of mergedSelected) localFinalMap.set(p.id, p);
+      const mergedProjects = [...localFinalMap.values()];
       if (!mergedProjects.length) {
         const fallback = { id: uid(), name: '未命名画布 1', updatedAt: now };
         mergedProjects.push(fallback);
         await idbSet('p:' + fallback.id, { nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } });
       }
 
+      // 云端最终列表 = 未勾选的云端画布 + 合并后的选中项（绝不丢弃云端未勾选画布，也不上传未勾选本地画布）
+      const cloudFinalMap = new Map();
+      for (const p of unselectedCloud) cloudFinalMap.set(p.id, p);
+      for (const p of mergedSelected) cloudFinalMap.set(p.id, p);
+      const nextCloudProjects = [...cloudFinalMap.values()];
+
       const targetCurrentId = mergedProjects.some((p) => p.id === currentId) ? currentId : mergedProjects[0].id;
       const nextMeta = { projects: mergedProjects, currentId: targetCurrentId };
       await idbSet('meta', nextMeta);
 
-      // 将新增/更新的主画布与备份副本全部脱敏上传到 Supabase，使云端列表与本地完全同步
       for (const item of toUpload) {
         const { nodes, changed } = await dehydrateNodes(spaceKey, item.payload.nodes || []);
         const nextPayload = { ...item.payload, nodes };
@@ -637,7 +717,7 @@ export const useStore = create((set, get) => ({
         }
         await pushDoc(spaceKey, 'p:' + item.project.id, nextPayload, item.project.updatedAt || now);
       }
-      await pushDoc(spaceKey, 'meta', nextMeta, Date.now());
+      await pushDoc(spaceKey, 'meta', { projects: nextCloudProjects, currentId: docs.meta?.payload?.currentId || targetCurrentId }, Date.now());
 
       // 合并 API 配置（仅当本地无 Key 时采用云端，或本地有 Key 且较新时备份上传）
       const localTs = Number(localStorage.getItem('ecai-settings-ts') || 0);
@@ -688,10 +768,11 @@ export const useStore = create((set, get) => ({
     }
   },
   /**
-   * 选项三：【仅将当前本地上传备份到云端】
-   * 纯单向上传，绝不拉取覆盖任何本地画布或配置。
+   * 选项三：【仅将勾选的本地画布增量上传（Upsert）到云端】
+   * 仅更新/新增勾选的画布，保留云端已有其他画布不被清空；
+   * 若云端同 ID 画布节点数明显多于本地版本，上传前弹窗二次确认防误覆盖。
    */
-  async syncUploadLocalToCloud(overridePass) {
+  async syncUploadLocalToCloud(overridePass, selectedLocalIds = null) {
     const clean = overridePass !== undefined ? setSyncPassphrase(overridePass) : get().syncKey;
     if (!clean) throw new Error('请先填写云同步空间口令');
     if (clean !== get().syncKey) set({ syncKey: clean });
@@ -701,12 +782,43 @@ export const useStore = create((set, get) => ({
       await get().saveNow();
       const spaceKey = await getSpaceKey(clean);
       const localFull = await collectLocalFullState(get());
-      const localProjects = localFull.meta.projects || [];
+      const allLocalProjects = localFull.meta.projects || [];
+      const pickSet = Array.isArray(selectedLocalIds) ? new Set(selectedLocalIds) : null;
+      const targetProjects = pickSet ? allLocalProjects.filter((p) => pickSet.has(p.id)) : allLocalProjects;
 
-      for (const p of localProjects) {
+      if (!targetProjects.length) {
+        const res = { mode: 'upload', projectCount: 0, totalNodes: 0, text: '请先在左侧勾选至少一个要上传的本地画布。' };
+        set({ syncStatus: 'ok', syncResult: res, lastSyncAt: Date.now() });
+        return res;
+      }
+
+      // 先读取云端现有画布列表，做到增量 Upsert 保留云端其他画布，并做节点数防误覆盖检查
+      const docs = await pullAllDocs(spaceKey);
+      const existingCloudProjects = docs.meta?.payload?.projects || [];
+      const warnList = [];
+      for (const p of targetProjects) {
+        const localNodes = (localFull.projectsData['p:' + p.id]?.nodes || []).length;
+        const cloudNodes = (docs['p:' + p.id]?.payload?.nodes || []).length;
+        if (cloudNodes > localNodes && (cloudNodes - localNodes >= 2 || localNodes === 0)) {
+          warnList.push(`「${p.name}」（云端 ${cloudNodes} 个节点 > 本地 ${localNodes} 个节点）`);
+        }
+      }
+      if (warnList.length) {
+        const ok = confirm(
+          `防误覆盖提醒：以下画布在云端的节点数明显多于当前本地版本：\n\n${warnList.join('\n')}\n\n继续上传将用本地版本覆盖这些云端画布，是否确认继续？`,
+        );
+        if (!ok) {
+          set({ syncStatus: 'ready', syncError: '', syncResult: { mode: 'upload', text: '已取消上传，云端与本地数据均未改动。' } });
+          return null;
+        }
+      }
+
+      let uploadedNodes = 0;
+      for (const p of targetProjects) {
         const local = localFull.projectsData['p:' + p.id] || { nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } };
         const { nodes, changed } = await dehydrateNodes(spaceKey, local.nodes || []);
         const payload = { ...local, nodes };
+        uploadedNodes += nodes.length;
         if (changed) {
           await idbSet('p:' + p.id, payload);
           if (get().currentId === p.id) {
@@ -719,7 +831,15 @@ export const useStore = create((set, get) => ({
         await pushDoc(spaceKey, 'p:' + p.id, payload, p.updatedAt || Date.now());
       }
 
-      await pushDoc(spaceKey, 'meta', localFull.meta, Date.now());
+      // 增量合并云端 meta：保留云端未勾选的其他画布，只更新/新增本次勾选的画布
+      const cloudMap = new Map(existingCloudProjects.map((cp) => [cp.id, cp]));
+      for (const p of targetProjects) cloudMap.set(p.id, p);
+      const nextCloudProjects = [...cloudMap.values()];
+      const nextCloudCurrentId =
+        docs.meta?.payload?.currentId && cloudMap.has(docs.meta.payload.currentId)
+          ? docs.meta.payload.currentId
+          : (targetProjects[0]?.id || nextCloudProjects[0]?.id || null);
+      await pushDoc(spaceKey, 'meta', { projects: nextCloudProjects, currentId: nextCloudCurrentId }, Date.now());
 
       const localHasKey = get().settings.profiles.some((x) => !!x.apiKey);
       if (localHasKey) {
@@ -729,9 +849,9 @@ export const useStore = create((set, get) => ({
 
       const res = {
         mode: 'upload',
-        projectCount: localProjects.length,
-        totalNodes: localFull.summary.totalNodes,
-        text: `已将本地 ${localProjects.length} 个画布（共 ${localFull.summary.totalNodes} 个节点）单向备份上传至云端。`,
+        projectCount: targetProjects.length,
+        totalNodes: uploadedNodes,
+        text: `已将勾选的 ${targetProjects.length} 个本地画布（共 ${uploadedNodes} 个节点）增量上传至云端，云端当前共保留 ${nextCloudProjects.length} 个画布。`,
       };
       set({ syncStatus: 'ok', syncError: '', syncResult: res, lastSyncAt: Date.now() });
       await get().peekCloudSummary(clean).catch(() => {});
@@ -956,6 +1076,28 @@ export const useStore = create((set, get) => ({
     const projects = get().projects.map((p) => (p.id === id ? { ...p, name, updatedAt: Date.now() } : p));
     set({ projects });
     await idbSet('meta', { projects, currentId: get().currentId });
+  },
+  async deleteProjectsBatch(ids = []) {
+    const idSet = new Set((ids || []).filter(Boolean));
+    if (!idSet.size) return 0;
+    for (const id of idSet) {
+      await idbDel('p:' + id);
+    }
+    let projects = get().projects.filter((p) => !idSet.has(p.id));
+    if (!projects.length) {
+      const fresh = { id: uid(), name: '未命名画布 1', updatedAt: Date.now() };
+      projects = [fresh];
+      await idbSet('p:' + fresh.id, { nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } });
+    }
+    set({ projects, ready: false });
+    if (idSet.has(get().currentId) || !projects.find((p) => p.id === get().currentId)) {
+      await idbSet('meta', { projects, currentId: projects[0].id });
+      await get().loadProject(projects[0].id);
+    } else {
+      await idbSet('meta', { projects, currentId: get().currentId });
+      set({ ready: true });
+    }
+    return idSet.size;
   },
   async deleteProject(id) {
     await idbDel('p:' + id);
@@ -1218,7 +1360,36 @@ export const useStore = create((set, get) => ({
     get().snapshot();
     const step = (clipboard.pasteCount + 1) * 40;
     const idMap = new Map();
-    const newNodes = clipboard.nodes.map(({ _h, _w, ...n }) => {
+    const cleanDataForClone = (n) => {
+      if (n.type === 'generator') {
+        return {
+          prompt: n.data?.prompt || '',
+          model: n.data?.model || '',
+          ratio: n.data?.ratio || '1:1',
+          size: n.data?.size || '1K',
+          count: n.data?.count || 1,
+          status: 'idle',
+          error: '',
+          busy: false,
+          lastCount: 0,
+        };
+      }
+      if (n.type === 'videogen') {
+        return {
+          prompt: n.data?.prompt || '',
+          model: n.data?.model || '',
+          ratio: n.data?.ratio || '16:9',
+          duration: n.data?.duration || 5,
+          status: 'idle',
+          error: '',
+          busy: false,
+          statusText: '',
+          lastCount: 0,
+        };
+      }
+      return { ...n.data, status: 'idle', error: '', busy: false, statusText: '' };
+    };
+    const newNodes = clipboard.nodes.map(({ _h, _w, measured, dragging, resizing, ...n }) => {
       const nid = uid();
       idMap.set(n.id, nid);
       return {
@@ -1226,16 +1397,24 @@ export const useStore = create((set, get) => ({
         id: nid,
         position: { x: n.position.x + step, y: n.position.y + step },
         selected: true,
-        data: { ...n.data, status: 'idle', error: '', busy: false, statusText: '' },
+        data: cleanDataForClone(n),
       };
     });
-    const newEdges = clipboard.edges.map((e) => ({
-      ...e,
-      id: `e-${idMap.get(e.source)}-${idMap.get(e.target)}-${uid()}`,
-      source: idMap.get(e.source),
-      target: idMap.get(e.target),
-      selected: false,
-    }));
+    const newEdges = (clipboard.edges || [])
+      .filter((e) => idMap.has(e.source) && idMap.has(e.target))
+      .map((e) => {
+        const newSrc = idMap.get(e.source);
+        const newTgt = idMap.get(e.target);
+        return {
+          id: `e-${newSrc}-${newTgt}-${uid()}`,
+          source: newSrc,
+          target: newTgt,
+          sourceHandle: e.sourceHandle ?? null,
+          targetHandle: e.targetHandle ?? null,
+          animated: true,
+          selected: false,
+        };
+      });
     set({
       nodes: [...nodes.map((x) => (x.selected ? { ...x, selected: false } : x)), ...newNodes],
       edges: [...edges, ...newEdges],
@@ -1262,6 +1441,36 @@ export const useStore = create((set, get) => ({
     const groupH = Math.max(180, maxBottom - minY);
     const GAP_Y = 60;
 
+    const cleanDataForClone = (n) => {
+      if (n.type === 'generator') {
+        return {
+          prompt: n.data?.prompt || '',
+          model: n.data?.model || '',
+          ratio: n.data?.ratio || '1:1',
+          size: n.data?.size || '1K',
+          count: n.data?.count || 1,
+          status: 'idle',
+          error: '',
+          busy: false,
+          lastCount: 0,
+        };
+      }
+      if (n.type === 'videogen') {
+        return {
+          prompt: n.data?.prompt || '',
+          model: n.data?.model || '',
+          ratio: n.data?.ratio || '16:9',
+          duration: n.data?.duration || 5,
+          status: 'idle',
+          error: '',
+          busy: false,
+          statusText: '',
+          lastCount: 0,
+        };
+      }
+      return { ...n.data, status: 'idle', error: '', busy: false, statusText: '' };
+    };
+
     get().snapshot();
     const allNewNodes = [];
     const allNewEdges = [];
@@ -1278,16 +1487,20 @@ export const useStore = create((set, get) => ({
           id: nid,
           position: { x: n.position.x + dx, y: n.position.y + dy },
           selected: true,
-          data: { ...n.data, status: 'idle', error: '', busy: false, statusText: '' },
+          data: cleanDataForClone(n),
         });
       }
       for (const e of innerEdges) {
-        const { selected, ...erest } = e;
+        if (!idMap.has(e.source) || !idMap.has(e.target)) continue;
+        const newSrc = idMap.get(e.source);
+        const newTgt = idMap.get(e.target);
         allNewEdges.push({
-          ...erest,
-          id: `e-${idMap.get(e.source)}-${idMap.get(e.target)}-${uid()}`,
-          source: idMap.get(e.source),
-          target: idMap.get(e.target),
+          id: `e-${newSrc}-${newTgt}-${uid()}`,
+          source: newSrc,
+          target: newTgt,
+          sourceHandle: e.sourceHandle ?? null,
+          targetHandle: e.targetHandle ?? null,
+          animated: true,
           selected: false,
         });
       }

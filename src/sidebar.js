@@ -1,11 +1,11 @@
 import React, { useRef, useState } from 'react';
 import {
-  PanelLeftClose, PanelLeftOpen, Plus, Upload, Download, Pencil, Trash2, FolderTree, Images, FileDown, Film, Layers, Cloud, Loader2,
+  PanelLeftClose, PanelLeftOpen, Plus, Upload, Download, Pencil, Trash2, FolderTree, Images, FileDown, Film, Layers, Cloud, Loader2, CheckSquare, Package,
 } from 'lucide-react';
 import { useStore } from './store.js';
 import { html } from './nodes.js';
 import { fileToDataUrl } from './gemini.js';
-import { downloadImageDirect, guessExt, parseFileName, displayFileName } from './download.js';
+import { downloadImageDirect, downloadImagesAsZip, guessExt, parseFileName, displayFileName } from './download.js';
 
 const st = () => useStore.getState();
 
@@ -38,6 +38,11 @@ export function Sidebar() {
   const bucketScanInfo = useStore((s) => s.bucketScanInfo);
   const [tab, setTab] = useState('projects');
   const [picked, setPicked] = useState({});
+  const [manageMode, setManageMode] = useState(false);
+  const [pickedProjs, setPickedProjs] = useState({});
+  const [renamingId, setRenamingId] = useState('');
+  const [zipping, setZipping] = useState(false);
+  const renameInputRef = useRef(null);
   const importRef = useRef();
   const batchUploadRef = useRef();
   const cur = projects.find((p) => p.id === currentId);
@@ -100,6 +105,39 @@ export function Sidebar() {
     }
   };
 
+  const outputNodes = nodes.filter((n) => n.type === 'output' && n.data?.src);
+  const handleZipAllOutputs = async () => {
+    if (!outputNodes.length || zipping) return;
+    setZipping(true);
+    try {
+      const items = outputNodes.map((n) => ({
+        id: n.id,
+        src: n.data.src,
+        fileName: displayFileName(n.data),
+      }));
+      await downloadImagesAsZip(items, `${cur?.name || '画布'}_全部结果图.zip`);
+    } catch (e) {
+      alert('打包下载失败：' + (e.message || e));
+    } finally {
+      setZipping(false);
+    }
+  };
+  const pickedProjIds = projects.filter((p) => pickedProjs[p.id]).map((p) => p.id);
+  const handleBatchDeleteProjects = async () => {
+    if (!pickedProjIds.length) return;
+    const names = projects.filter((p) => pickedProjs[p.id]).map((p) => p.name).slice(0, 6).join('、');
+    const ok = confirm(`确定批量删除选中的 ${pickedProjIds.length} 个本地画布？\n\n${names}${pickedProjIds.length > 6 ? ' 等' : ''}\n\n此操作不可恢复。`);
+    if (!ok) return;
+    await st().deleteProjectsBatch(pickedProjIds);
+    setPickedProjs({});
+    setManageMode(false);
+  };
+  const commitInlineRename = (id, oldName) => {
+    const val = (renameInputRef.current?.value || '').trim();
+    setRenamingId('');
+    if (val && val !== oldName) st().renameProject(id, val);
+  };
+
   const groups = {};
   [...projects].sort((a, b) => b.updatedAt - a.updatedAt).forEach((p) => (groups[p.group || ''] ||= []).push(p));
   const groupKeys = Object.keys(groups).sort((a, b) => (a === '' ? 1 : b === '' ? -1 : a.localeCompare(b)));
@@ -136,21 +174,66 @@ export function Sidebar() {
             await handleBatchUploadFiles(files);
           }} />
       </div>
+      ${outputNodes.length > 0 && html`<div className="sb-actions">
+        <button disabled=${zipping} onClick=${handleZipAllOutputs} title="将当前画布全部结果图按原文件名打包为 ZIP 下载">
+          ${zipping ? html`<${Loader2} size=${14} className="spin" /> 打包中…` : html`<${Package} size=${14} /> 打包下载全部结果图 (${outputNodes.length})`}
+        </button>
+      </div>`}
       <div className="sb-tabs">
         <button className=${tab === 'projects' ? 'on' : ''} onClick=${() => setTab('projects')}><${FolderTree} size=${14} /> 最近项目</button>
         <button className=${tab === 'assets' ? 'on' : ''} onClick=${() => setTab('assets')}><${Images} size=${14} /> 资产库 ${assets.length ? html`<i>${assets.length}</i>` : ''}</button>
       </div>
       ${tab === 'projects'
         ? html`<div className="sb-body">
+            <div className="sb-proj-tools">
+              ${!manageMode
+                ? html`<span className="muted" style=${{ fontSize: 11 }}>双击名称可重命名</span>
+                    <button className="mini-pill" onClick=${() => { setManageMode(true); setPickedProjs({}); }}>
+                      <${CheckSquare} size=${12} /> 批量清理
+                    </button>`
+                : html`<div className="sb-clean-bar">
+                    <button className="mini-pill" onClick=${() => {
+                      const allOn = pickedProjIds.length === projects.length;
+                      setPickedProjs(allOn ? {} : Object.fromEntries(projects.map((p) => [p.id, true])));
+                    }}>${pickedProjIds.length === projects.length ? '取消全选' : '全选'}</button>
+                    <button className="mini-pill" title="一键勾选包含「未命名」或「备份副本」的画布" onClick=${() => {
+                      const next = {};
+                      projects.forEach((p) => { if (/未命名|备份副本/.test(p.name || '')) next[p.id] = true; });
+                      setPickedProjs(next);
+                    }}>选未命名</button>
+                    <button className="mini-pill danger" disabled=${!pickedProjIds.length} onClick=${handleBatchDeleteProjects}>
+                      删除 (${pickedProjIds.length})
+                    </button>
+                    <button className="mini-pill" onClick=${() => { setManageMode(false); setPickedProjs({}); }}>完成</button>
+                  </div>`}
+            </div>
             ${groupKeys.map((g) => html`<div key=${g}>
               <div className="sb-group">${g || '未分组'}</div>
-              ${groups[g].map((p) => html`<div key=${p.id} className=${'sb-proj' + (p.id === currentId ? ' on' : '')} onClick=${() => st().switchProject(p.id)}>
-                <span className="nm">${p.name}</span>
-                <span className="acts" onClick=${(e) => e.stopPropagation()}>
-                  <button title="重命名" onClick=${() => { const n = prompt('画布名称', p.name); if (n?.trim()) st().renameProject(p.id, n.trim()); }}><${Pencil} size=${13} /></button>
+              ${groups[g].map((p) => html`<div key=${p.id} className=${'sb-proj' + (p.id === currentId ? ' on' : '')}
+                onClick=${() => {
+                  if (manageMode) setPickedProjs({ ...pickedProjs, [p.id]: !pickedProjs[p.id] });
+                  else if (renamingId !== p.id) st().switchProject(p.id);
+                }}>
+                ${manageMode && html`<input type="checkbox" className="sb-chk" checked=${!!pickedProjs[p.id]}
+                  onClick=${(e) => e.stopPropagation()}
+                  onChange=${(e) => setPickedProjs({ ...pickedProjs, [p.id]: e.target.checked })} />`}
+                ${renamingId === p.id
+                  ? html`<input ref=${renameInputRef} className="sb-rename-input" autoFocus defaultValue=${p.name}
+                      onClick=${(e) => e.stopPropagation()}
+                      onBlur=${() => commitInlineRename(p.id, p.name)}
+                      onKeyDown=${(e) => {
+                        e.stopPropagation();
+                        if (e.nativeEvent?.isComposing) return;
+                        if (e.key === 'Enter') commitInlineRename(p.id, p.name);
+                        else if (e.key === 'Escape') setRenamingId('');
+                      }} />`
+                  : html`<span className="nm" title=${`${p.name}（双击快速重命名）`}
+                      onDoubleClick=${(e) => { if (!manageMode) { e.stopPropagation(); setRenamingId(p.id); } }}>${p.name}</span>`}
+                ${!manageMode && renamingId !== p.id && html`<span className="acts" onClick=${(e) => e.stopPropagation()}>
+                  <button title="重命名" onClick=${() => setRenamingId(p.id)}><${Pencil} size=${13} /></button>
                   <button title="分组归类" onClick=${() => { const n = prompt('分组名称（留空 = 未分组）', p.group || ''); if (n !== null) st().setProjectGroup(p.id, n.trim()); }}><${FolderTree} size=${13} /></button>
                   <button title="删除" onClick=${() => { if (confirm(`确定删除画布「${p.name}」？此操作不可恢复。`)) st().deleteProject(p.id); }}><${Trash2} size=${13} /></button>
-                </span>
+                </span>`}
               </div>`)}
             </div>`)}
           </div>`
