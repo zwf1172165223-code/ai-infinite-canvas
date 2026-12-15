@@ -32,7 +32,7 @@ function TopBar() {
   const syncStatus = useStore((s) => s.syncStatus);
   const syncError = useStore((s) => s.syncError);
   const cur = projects.find((p) => p.id === currentId);
-  const syncLabel = { off: '云同步', syncing: '同步中…', ok: '已同步', error: '同步异常' }[syncStatus] || '云同步';
+  const syncLabel = { off: '云同步', ready: '云同步', syncing: '同步中…', ok: '已同步', error: '同步异常' }[syncStatus] || '云同步';
   return html`
     <div className="topbar">
       <div className="left">
@@ -48,8 +48,8 @@ function TopBar() {
         <button className="icon-btn" disabled=${!canUndo} title="撤销 (Undo) Ctrl+Z" onClick=${() => st().undo()}><${Undo2} size=${16} /></button>
         <button className="icon-btn" disabled=${!canRedo} title="重做 (Redo) Ctrl+Shift+Z" onClick=${() => st().redo()}><${Redo2} size=${16} /></button>
         <button className=${'pill sync-pill ' + syncStatus}
-          title=${syncError || (syncStatus === 'off' ? '点击设置云同步空间口令' : '点击立即与云端同步')}
-          onClick=${() => (syncStatus === 'off' ? st().setSettingsOpen(true) : st().syncFromCloud())}>
+          title=${syncError || '点击打开云同步模式选择（纯本地优先，绝不自动覆盖）'}
+          onClick=${() => st().setSyncModalOpen(true)}>
           ${syncStatus === 'syncing' ? html`<${Loader2} size=${14} className="spin" />` : syncStatus === 'off' ? html`<${CloudOff} size=${14} />` : html`<${Cloud} size=${14} />`}
           ${syncLabel}
         </button>
@@ -265,7 +265,7 @@ function Canvas() {
         const assetId = e.dataTransfer.getData('application/x-ecai-asset');
         if (assetId) {
           e.preventDefault();
-          const a = st().nodes.find((n) => n.id === assetId);
+          const a = st().nodes.find((n) => n.id === assetId) || (st().cloudAssets || []).find((n) => n.id === assetId);
           const p = rf.screenToFlowPosition({ x: e.clientX, y: e.clientY });
           if (a) placeAsset(a, { x: p.x - 120, y: p.y - 120 });
           return;
@@ -365,19 +365,186 @@ function ChipList({ label, items, onChange, placeholder }) {
     </div>`;
 }
 
+const fmtTime = (ts) => {
+  if (!ts) return '无记录';
+  const d = new Date(ts);
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+};
+
+function SyncModeModal() {
+  const open = useStore((s) => s.syncModalOpen);
+  const syncKey = useStore((s) => s.syncKey);
+  const syncStatus = useStore((s) => s.syncStatus);
+  const syncError = useStore((s) => s.syncError);
+  const syncResult = useStore((s) => s.syncResult);
+  const cloudPreview = useStore((s) => s.cloudPreview);
+  const projects = useStore((s) => s.projects);
+  const [pass, setPass] = useState(syncKey);
+  const [showPass, setShowPass] = useState(false);
+  const [activeAction, setActiveAction] = useState('');
+
+  useEffect(() => {
+    if (open) {
+      setPass(syncKey);
+      setShowPass(false);
+      setActiveAction('');
+    }
+  }, [open, syncKey]);
+
+  if (!open) return null;
+  const busy = syncStatus === 'syncing';
+  const close = () => !busy && st().setSyncModalOpen(false);
+  const cleanPass = pass.trim();
+
+  const runAction = async (mode, fn) => {
+    if (!cleanPass) {
+      alert('请先填写云同步空间口令');
+      return;
+    }
+    setActiveAction(mode);
+    try {
+      await fn(cleanPass);
+    } catch {
+      // 错误信息已写入 store.syncError
+    } finally {
+      setActiveAction('');
+    }
+  };
+
+  return html`
+    <div className="modal-bg conflict-bg" onClick=${close}>
+      <div className="modal sync-mode-modal" onClick=${(e) => e.stopPropagation()}>
+        <div className="sm-head">
+          <h3><${Cloud} size=${18} style=${{ color: '#7dd3fc' }} /> 云同步模式选择（纯本地优先）</h3>
+          <button className="icon-btn" disabled=${busy} title="关闭" onClick=${close}><${X} size=${15} /></button>
+        </div>
+        <p className="muted" style=${{ margin: 0, lineHeight: 1.55 }}>
+          系统已彻底关闭后台自动拉取覆盖。平时编辑与改名仅保存在本地 IndexedDB，只有在你主动点击下方按钮时才会执行对应同步操作。
+        </p>
+
+        <div className="field">
+          <span>云同步空间口令（多台电脑填同一口令）</span>
+          <div className="key-row">
+            <div className="pass-wrap">
+              <input type=${showPass ? 'text' : 'password'} value=${pass}
+                placeholder="输入空间口令（如 my-studio-2026）"
+                onChange=${(e) => setPass(e.target.value)} />
+              <button type="button" className="pass-eye"
+                title=${showPass ? '隐藏口令' : '显示口令'}
+                onClick=${() => setShowPass((v) => !v)}>
+                ${showPass ? html`<${EyeOff} size=${15} />` : html`<${Eye} size=${15} />`}
+              </button>
+            </div>
+            <button className="btn" disabled=${busy || !cleanPass}
+              onClick=${() => { st().setSyncKey(cleanPass); st().peekCloudSummary(cleanPass); }}>
+              <${RefreshCw} size=${13} /> 查看云端
+            </button>
+          </div>
+        </div>
+
+        <div className="conflict-cards">
+          <div className="conflict-card local">
+            <div className="cc-title">当前本地画布</div>
+            <div className="cc-stat"><b>${projects.length}</b> 个画布</div>
+            <div className="cc-time" title=${projects.map((p) => p.name).join('、')}>
+              ${projects.map((p) => p.name).slice(0, 3).join('、')}${projects.length > 3 ? ` 等 ${projects.length} 个` : ''}
+            </div>
+          </div>
+          <div className="conflict-card cloud">
+            <div className="cc-title">云端 Supabase 空间</div>
+            ${!cleanPass
+              ? html`<div className="cc-time">填写口令并点击「查看云端」预览概况</div>`
+              : cloudPreview?.loading
+                ? html`<div className="cc-time"><${Loader2} size=${12} className="spin" style=${{ verticalAlign: '-2px', marginRight: 4 }} />正在读取云端概况…</div>`
+                : cloudPreview?.error
+                  ? html`<div className="cc-time" style=${{ color: '#fca5a5' }}>读取失败：${cloudPreview.error}</div>`
+                  : cloudPreview
+                    ? html`
+                        <div className="cc-stat"><b>${cloudPreview.projectCount}</b> 个画布 · <b>${cloudPreview.totalNodes}</b> 个节点</div>
+                        <div className="cc-time">最新更新：${fmtTime(cloudPreview.latestUpdatedAt)}</div>
+                      `
+                    : html`<div className="cc-time">点击「查看云端」预览当前空间内容</div>`}
+          </div>
+        </div>
+
+        <div className="sm-options">
+          <div className="sm-opt">
+            <div className="sm-opt-body">
+              <div className="sm-opt-title">选项一：云端拉取为独立新画布（不覆盖本地）</div>
+              <div className="sm-opt-desc">
+                从云端拉取的所有画布将生成全新独立 ID，名称自动加上 <code>[云端] </code> 前缀并追加到本地项目列表。当前本地所有画布、名称与节点保持 100% 原封不动，互不关联。
+              </div>
+            </div>
+            <button className="btn accent sm-opt-btn" disabled=${busy || !cleanPass}
+              onClick=${() => runAction('independent', (k) => st().syncPullAsIndependent(k))}>
+              ${activeAction === 'independent' ? html`<${Loader2} size=${14} className="spin" /> 拉取中…` : '拉取为独立新画布'}
+            </button>
+          </div>
+
+          <div className="sm-opt">
+            <div className="sm-opt-body">
+              <div className="sm-opt-title">选项二：与本地画布合并为一个列表（双向合成）</div>
+              <div className="sm-opt-desc">
+                保留并上传本地独有画布，拉取云端独有画布；同 ID 画布如有差异，保留节点数较多或更新时间较新的版本为主画布，另一版本自动另存为 <code>[备份副本]</code>，确保两边零丢失。
+              </div>
+            </div>
+            <button className="btn primary sm-opt-btn" disabled=${busy || !cleanPass}
+              onClick=${() => runAction('merge', (k) => st().syncMergeBidirectional(k))}>
+              ${activeAction === 'merge' ? html`<${Loader2} size=${14} className="spin" /> 合并中…` : '双向合并为一个列表'}
+            </button>
+          </div>
+        </div>
+
+        <div className="sm-upload-bar">
+          <div className="sm-upload-txt">只想把当前电脑的画布安全存一份到云端？（绝不拉取、绝不改动本地数据）</div>
+          <button className="btn" disabled=${busy || !cleanPass}
+            onClick=${() => runAction('upload', (k) => st().syncUploadLocalToCloud(k))}>
+            ${activeAction === 'upload' ? html`<${Loader2} size=${14} className="spin" /> 上传中…` : html`<${Upload} size=${14} /> 仅将当前本地上传备份到云端`}
+          </button>
+        </div>
+
+        ${syncResult?.text && html`<div className="ok-msg">${syncResult.text}</div>`}
+        ${syncError && html`<div className="err">同步提示：${syncError}</div>`}
+
+        <div className="row" style=${{ alignItems: 'center' }}>
+          <span className="muted" style=${{ fontSize: 11.5 }}>写入本地前将自动备份完整快照（最近 5 份），随时可在「API 设置」一键还原。</span>
+          <span className="grow" />
+          <button className="btn" disabled=${busy} onClick=${close}>关闭</button>
+        </div>
+      </div>
+    </div>`;
+}
+
 function SettingsModal() {
   const open = useStore((s) => s.settingsOpen);
   const settings = useStore((s) => s.settings);
   const syncKey = useStore((s) => s.syncKey);
   const syncStatus = useStore((s) => s.syncStatus);
   const syncError = useStore((s) => s.syncError);
+  const localBackups = useStore((s) => s.localBackups);
   const [f, setF] = useState(settings);
   const [sel, setSel] = useState(settings.activeId);
   const [pass, setPass] = useState(syncKey);
   const [showPass, setShowPass] = useState(false);
   const [checking, setChecking] = useState(false);
   const [checkMsg, setCheckMsg] = useState(null);
-  useEffect(() => { if (open) { setF(settings); setSel(settings.activeId); setPass(syncKey); setShowPass(false); setCheckMsg(null); } }, [open]);
+  const [backupOpen, setBackupOpen] = useState(false);
+  const [restoringId, setRestoringId] = useState('');
+  const [backupMsg, setBackupMsg] = useState(null);
+  useEffect(() => {
+    if (open) {
+      setF(settings);
+      setSel(settings.activeId);
+      setPass(syncKey);
+      setShowPass(false);
+      setCheckMsg(null);
+      setBackupOpen(false);
+      setRestoringId('');
+      setBackupMsg(null);
+      st().refreshLocalBackups().catch(() => {});
+    }
+  }, [open]);
   useEffect(() => { if (open) setF(settings); }, [settings]);
   if (!open) return null;
   const close = () => st().setSettingsOpen(false);
@@ -414,6 +581,27 @@ function SettingsModal() {
       setChecking(false);
     }
   };
+  const handleRestoreBackup = async (target) => {
+    if (!target) return;
+    const names = (target.summary?.projectNames || []).join('、') || target.summary?.currentName || '未命名画布';
+    const ok = confirm(
+      `确定一键还原以下同步前本地快照？\n\n备份时间：${fmtTime(target.createdAt)}\n画布项目：${names}\n统计信息：${target.summary?.projectCount || 0} 个画布，共 ${target.summary?.totalNodes || 0} 个节点${target.hasSettings ? '（含 API 配置）' : ''}\n备份说明：${target.reason}\n\n（还原前系统也会自动备份当前的本地状态，防止误操作）`,
+    );
+    if (!ok) return;
+    setRestoringId(target.id);
+    setBackupMsg(null);
+    try {
+      await st().restoreLocalBackup(target.id);
+      setBackupMsg({
+        ok: true,
+        text: `已还原 ${fmtTime(target.createdAt)} 的本地备份（${target.summary?.projectCount || 0} 个画布、${target.summary?.totalNodes || 0} 个节点）。当前为纯本地优先模式，绝不会被云端自动覆盖。`,
+      });
+    } catch (e) {
+      setBackupMsg({ ok: false, text: '还原失败：' + (e.message || e) });
+    } finally {
+      setRestoringId('');
+    }
+  };
   const isOpenAI = p.protocol === 'openai';
   return html`
     <div className="modal-bg" onClick=${close}>
@@ -421,7 +609,7 @@ function SettingsModal() {
         <h3><${KeyRound} size=${16} /> API 配置中心</h3>
         <div className="sync-box">
           <div className="field">
-            <span><${Cloud} size=${13} style=${{ verticalAlign: '-2px', marginRight: 4 }} />云同步空间口令（多台电脑填同一个口令，自动双向同步画布、图片与 API 密钥）</span>
+            <span><${Cloud} size=${13} style=${{ verticalAlign: '-2px', marginRight: 4 }} />云同步空间口令（纯本地优先：绝不自动拉取覆盖，点击顶部「云同步」手动选择同步模式）</span>
             <div className="key-row">
               <div className="pass-wrap">
                 <input type=${showPass ? 'text' : 'password'} value=${pass} placeholder="自定义口令（如 my-studio-2026，留空则仅本地保存）"
@@ -435,12 +623,47 @@ function SettingsModal() {
                 </button>
               </div>
               <button className="btn accent" disabled=${syncStatus === 'syncing'}
-                onClick=${async () => { await st().setSyncKey(pass); }}>
-                ${syncStatus === 'syncing' ? html`<${Loader2} size=${14} className="spin" /> 同步中…` : html`<${Cloud} size=${14} /> 立即同步`}
+                onClick=${() => { st().setSyncKey(pass); close(); st().setSyncModalOpen(true); }}>
+                <${Cloud} size=${14} /> 打开同步选项
               </button>
             </div>
-            ${syncStatus === 'ok' && html`<div className="ok-msg">云同步已开启：画布记录、图片/视频资产与 API 密钥将自动双向同步至 Supabase。</div>`}
-            ${syncStatus === 'error' && html`<div className="err">云同步异常：${syncError}</div>`}
+            ${(syncStatus === 'ready' || syncStatus === 'ok') && html`<div className="ok-msg">已配置云同步口令（纯本地优先模式）：刷新页面与平时编辑仅保存本地，点击顶部「云同步」可手动二选一同步或单向备份上传。</div>`}
+            ${syncStatus === 'error' && html`<div className="err">云同步提示：${syncError}</div>`}
+          </div>
+          <div className="field backup-row">
+            <div className="backup-head">
+              <span>同步前本地快照保护（每次云端拉取写入前自动备份 meta、settings 与全部 p:* 至 localStorage，最多保留最近 5 份）</span>
+              <button className="btn" onClick=${async () => {
+                if (!backupOpen) await st().refreshLocalBackups().catch(() => {});
+                setBackupOpen((v) => !v);
+              }}>
+                <${Undo2} size=${14} /> 恢复同步前本地备份 ${localBackups?.length ? `(${localBackups.length}/5)` : ''}
+              </button>
+            </div>
+            ${backupOpen && html`
+              <div className="backup-list">
+                ${!localBackups?.length
+                  ? html`<div className="backup-empty">暂无同步前本地备份快照（下次从云端拉取写入本地前将自动生成）</div>`
+                  : localBackups.map((b, idx) => html`
+                      <div key=${b.id} className="backup-item">
+                        <div className="bi-info">
+                          <div className="bi-top">
+                            <b>${fmtTime(b.createdAt)}</b>
+                            ${idx === 0 && html`<span className="bi-badge">最新</span>`}
+                            <span className="bi-stat">${b.summary?.projectCount || 0} 画布 · ${b.summary?.totalNodes || 0} 节点</span>
+                          </div>
+                          <div className="bi-names" title=${(b.summary?.projectNames || []).join('、')}>
+                            项目：${(b.summary?.projectNames || []).join('、') || b.summary?.currentName || '未命名画布'}
+                          </div>
+                          <div className="bi-reason">${b.reason}${b.hasSettings ? ' · 含 API 配置' : ''}</div>
+                        </div>
+                        <button className="btn accent" disabled=${!!restoringId} onClick=${() => handleRestoreBackup(b)}>
+                          ${restoringId === b.id ? html`<${Loader2} size=${13} className="spin" /> 还原中…` : '一键还原'}
+                        </button>
+                      </div>
+                    `)}
+              </div>`}
+            ${backupMsg && html`<div className=${backupMsg.ok ? 'ok-msg' : 'err'}>${backupMsg.text}</div>`}
           </div>
         </div>
         <div className="cfg">
@@ -488,12 +711,12 @@ function SettingsModal() {
             </div>
           </div>
         </div>
-        <p className="muted">本地数据保存在浏览器 IndexedDB / localStorage（离线可用）；填写「云同步空间口令」后将自动加密隔离并同步至你的 Supabase 项目。</p>
+        <p className="muted">本地数据保存在浏览器 IndexedDB / localStorage（纯本地优先、离线可用）；填写「云同步空间口令」后点击顶部「云同步」按钮可按需手动同步至 Supabase。</p>
         <div className="row">
           <button className="btn" onClick=${close}>取消</button>
-          <button className="btn primary" onClick=${async () => {
+          <button className="btn primary" onClick=${() => {
             st().saveSettings(f);
-            if (pass.trim() !== syncKey) await st().setSyncKey(pass);
+            if (pass.trim() !== syncKey) st().setSyncKey(pass);
             close();
           }}>保存</button>
         </div>
@@ -512,7 +735,7 @@ function App() {
     ${ready
       ? html`<${ReactFlowProvider} key=${currentId}><${Canvas} /><//>`
       : html`<div className="boot">加载中…</div>`}
-    <${Lightbox} /><${SettingsModal} /><${Sidebar} />`;
+    <${Lightbox} /><${SettingsModal} /><${SyncModeModal} /><${Sidebar} />`;
 }
 
 createRoot(document.getElementById('root')).render(html`<${App} />`);

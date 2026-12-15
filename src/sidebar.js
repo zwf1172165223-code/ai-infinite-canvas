@@ -1,6 +1,6 @@
 import React, { useRef, useState } from 'react';
 import {
-  PanelLeftClose, PanelLeftOpen, Plus, Upload, Download, Pencil, Trash2, FolderTree, Images, FileDown, Film, Layers,
+  PanelLeftClose, PanelLeftOpen, Plus, Upload, Download, Pencil, Trash2, FolderTree, Images, FileDown, Film, Layers, Cloud, Loader2,
 } from 'lucide-react';
 import { useStore } from './store.js';
 import { html } from './nodes.js';
@@ -9,17 +9,44 @@ const st = () => useStore.getState();
 
 export function placeAsset(a, pos) {
   if (a.type === 'videoout') st().addNode('videoout', pos, { src: a.data.src, ratio: a.data.ratio });
+  else if (a.cloudRecovered) st().addNode('output', pos, { src: a.data.src, ratio: a.data.ratio || '1:1', name: a.data.name, recoveredFromCloud: true });
   else st().addNode('image', pos, { src: a.data.src, role: '产品主体' }, { height: 300 });
 }
 const viewCenter = () => {
   const v = st().viewport;
   return { x: (innerWidth / 2 - v.x) / v.zoom, y: (innerHeight / 2 - v.y) / v.zoom };
 };
-const extOf = (a) => (a.type === 'videoout' ? 'mp4' : ((/^data:image\/(\w+)/.exec(a.data.src) || [])[1] || 'png').replace('jpeg', 'jpg'));
-const downloadAsset = (a) => {
+const extOf = (a) => {
+  if (a.type === 'videoout') return 'mp4';
+  const src = a.data?.src || '';
+  const dataMatch = /^data:image\/(\w+)/.exec(src);
+  if (dataMatch) return dataMatch[1].replace('jpeg', 'jpg');
+  const urlMatch = /\.([a-zA-Z0-9]{2,5})(?:[?#]|$)/.exec(src);
+  if (urlMatch) return urlMatch[1].toLowerCase().replace('jpeg', 'jpg');
+  return 'png';
+};
+const downloadAsset = async (a) => {
+  const src = a.data?.src;
+  if (!src) return;
+  const filename = `${a.type === 'videoout' ? 'video' : 'image'}-${String(a.id).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 24)}.${extOf(a)}`;
+  if (/^https?:\/\//i.test(src)) {
+    try {
+      const resp = await fetch(src);
+      if (resp.ok) {
+        const blobUrl = URL.createObjectURL(await resp.blob());
+        const el = document.createElement('a');
+        el.href = blobUrl;
+        el.download = filename;
+        el.click();
+        setTimeout(() => URL.revokeObjectURL(blobUrl), 3000);
+        return;
+      }
+    } catch { /* fallback below */ }
+  }
   const el = document.createElement('a');
-  el.href = a.data.src;
-  el.download = `${a.type === 'videoout' ? 'video' : 'image'}-${a.id}.${extOf(a)}`;
+  el.href = src;
+  el.download = filename;
+  el.target = '_blank';
   el.click();
 };
 
@@ -28,6 +55,9 @@ export function Sidebar() {
   const projects = useStore((s) => s.projects);
   const currentId = useStore((s) => s.currentId);
   const nodes = useStore((s) => s.nodes);
+  const cloudAssets = useStore((s) => s.cloudAssets);
+  const scanningBucket = useStore((s) => s.scanningBucket);
+  const bucketScanInfo = useStore((s) => s.bucketScanInfo);
   const [tab, setTab] = useState('projects');
   const [picked, setPicked] = useState({});
   const importRef = useRef();
@@ -37,9 +67,38 @@ export function Sidebar() {
     return html`<button className="sb-open" title="展开侧边栏 (Expand)" onClick=${() => st().setSidebarOpen(true)}><${PanelLeftOpen} size=${18} /></button>`;
   }
 
-  const assets = nodes.filter((n) => (n.type === 'output' || n.type === 'videoout') && n.data.src);
+  const canvasAssets = nodes.filter((n) => (n.type === 'output' || n.type === 'videoout') && n.data.src);
+  const canvasSrcSet = new Set(canvasAssets.map((a) => a.data.src));
+  const extraCloudAssets = (cloudAssets || []).filter((a) => a.data?.src && !canvasSrcSet.has(a.data.src));
+  const assets = [...extraCloudAssets, ...canvasAssets];
+  const unrefCloudCount = extraCloudAssets.filter((a) => a.unreferenced).length;
   const pickedList = assets.filter((a) => picked[a.id]);
   const batch = (list) => list.forEach((a, i) => setTimeout(() => downloadAsset(a), i * 350));
+
+  const handleScanBucket = async () => {
+    try {
+      const res = await st().scanCloudBucketImages();
+      if (!res.total) {
+        alert('扫描完成：云端 ecai-media 存储桶中暂未发现历史图片文件。');
+        return;
+      }
+      const importableUnref = res.items.filter((x) => x.unreferenced && !x.inCurrentCanvas).length;
+      const importableAny = res.items.filter((x) => !x.inCurrentCanvas).length;
+      if (importableUnref > 0) {
+        const ok = confirm(
+          `扫描完成：共找到 ${res.total} 张云端历史图片，其中 ${importableUnref} 张未被任何本地画布引用，已全部导入左侧「资产库」列表。\n\n是否立即将这 ${importableUnref} 张未引用图片批量导入到当前画布？`,
+        );
+        if (ok) st().importCloudAssetsToCanvas(true);
+      } else if (importableAny > 0) {
+        const ok = confirm(
+          `扫描完成：共找到 ${res.total} 张云端历史图片（均已在其它画布引用），其中 ${importableAny} 张未在当前画布中，已全部导入左侧「资产库」列表。\n\n是否将这 ${importableAny} 张图片导入到当前画布？`,
+        );
+        if (ok) st().importCloudAssetsToCanvas(false);
+      }
+    } catch (err) {
+      alert('扫描云端存储桶图片失败：' + (err.message || err));
+    }
+  };
 
   const groups = {};
   [...projects].sort((a, b) => b.updatedAt - a.updatedAt).forEach((p) => (groups[p.group || ''] ||= []).push(p));
@@ -84,24 +143,45 @@ export function Sidebar() {
               </div>`)}
             </div>`)}
           </div>`
-        : html`<div className="sb-body">
-            ${!assets.length && html`<div className="sb-empty">暂无素材<br/>生成的图片与视频会自动汇总在这里</div>`}
-            <div className="asset-grid">
-              ${assets.map((a) => html`<div key=${a.id} className=${'asset' + (picked[a.id] ? ' picked' : '')} draggable=${true}
-                title="点击放入画布；也可拖拽到画布"
-                onDragStart=${(e) => { e.dataTransfer.setData('application/x-ecai-asset', a.id); e.dataTransfer.effectAllowed = 'copy'; }}
-                onClick=${() => { const c = viewCenter(); placeAsset(a, { x: c.x - 120 + Math.random() * 40, y: c.y - 120 + Math.random() * 40 }); }}>
-                ${a.type === 'videoout'
-                  ? html`<video src=${a.data.src} muted preload="metadata" /><span className="badge"><${Film} size=${11} /></span>`
-                  : html`<img src=${a.data.src} draggable=${false} />`}
-                <input type="checkbox" checked=${!!picked[a.id]} onClick=${(e) => e.stopPropagation()}
-                  onChange=${(e) => setPicked({ ...picked, [a.id]: e.target.checked })} />
-              </div>`)}
+        : html`<div className="sb-body sb-assets-wrap">
+            ${bucketScanInfo?.error && html`<div className="err" style=${{ marginBottom: 8 }}>扫描失败：${bucketScanInfo.error}</div>`}
+            ${bucketScanInfo && !bucketScanInfo.error && html`
+              <div className="sb-scan-bar">
+                <div className="sb-scan-txt">云端共 ${bucketScanInfo.total} 张图${unrefCloudCount ? ` · ${unrefCloudCount} 张未引用` : ''}</div>
+                ${extraCloudAssets.length > 0 && html`
+                  <div className="sb-scan-btns">
+                    ${unrefCloudCount > 0 && html`<button onClick=${() => { const n = st().importCloudAssetsToCanvas(true); if (n) alert(`已将 ${n} 张云端未引用图片导入当前画布`); }}>导入未引用 (${unrefCloudCount})</button>`}
+                    <button onClick=${() => { const n = st().importCloudAssetsToCanvas(false); if (n) alert(`已将 ${n} 张云端图片导入当前画布`); }}>全部入画布 (${extraCloudAssets.length})</button>
+                  </div>`}
+              </div>`}
+            <div className="sb-assets-scroll">
+              ${!assets.length && html`<div className="sb-empty">暂无素材<br/>生成的图片与视频会自动汇总在这里<br/>也可点击下方按钮扫描找回云端历史图片</div>`}
+              <div className="asset-grid">
+                ${assets.map((a) => html`<div key=${a.id} className=${'asset' + (picked[a.id] ? ' picked' : '') + (a.cloudRecovered ? ' cloud-item' : '')} draggable=${true}
+                  title=${a.cloudRecovered ? `云端历史图片（${a.unreferenced ? '未引用' : '已引用'}）· 点击或拖拽放入画布` : '点击放入画布；也可拖拽到画布'}
+                  onDragStart=${(e) => { e.dataTransfer.setData('application/x-ecai-asset', a.id); e.dataTransfer.effectAllowed = 'copy'; }}
+                  onClick=${() => { const c = viewCenter(); placeAsset(a, { x: c.x - 120 + Math.random() * 40, y: c.y - 120 + Math.random() * 40 }); }}>
+                  ${a.type === 'videoout'
+                    ? html`<video src=${a.data.src} muted preload="metadata" /><span className="badge"><${Film} size=${11} /></span>`
+                    : html`<img src=${a.data.src} loading="lazy" draggable=${false} />`}
+                  ${a.cloudRecovered && html`<span className=${'cloud-tag' + (a.unreferenced ? ' unref' : '')}>${a.unreferenced ? '未引用' : '云端'}</span>`}
+                  <input type="checkbox" checked=${!!picked[a.id]} onClick=${(e) => e.stopPropagation()}
+                    onChange=${(e) => setPicked({ ...picked, [a.id]: e.target.checked })} />
+                </div>`)}
+              </div>
             </div>
-            ${assets.length > 0 && html`<div className="sb-actions sticky">
-              <button disabled=${!pickedList.length} onClick=${() => batch(pickedList)}><${Download} size=${14} /> 下载选中 (${pickedList.length})</button>
-              <button onClick=${() => batch(assets)}><${Download} size=${14} /> 全部下载</button>
-            </div>`}
+            <div className="sb-footer">
+              ${assets.length > 0 && html`<div className="sb-actions">
+                <button disabled=${!pickedList.length} onClick=${() => batch(pickedList)}><${Download} size=${14} /> 下载选中 (${pickedList.length})</button>
+                <button onClick=${() => batch(assets)}><${Download} size=${14} /> 全部下载</button>
+              </div>`}
+              <button className="sb-scan-btn" disabled=${scanningBucket} onClick=${handleScanBucket}
+                title="列出 Supabase ecai-media 存储桶中的所有历史图片，找回被覆盖画布里的图片">
+                ${scanningBucket
+                  ? html`<${Loader2} size=${14} className="spin" /> 正在扫描云端存储桶…`
+                  : html`<${Cloud} size=${14} /> 扫描云端存储桶图片`}
+              </button>
+            </div>
           </div>`}
     </aside>`;
 }
