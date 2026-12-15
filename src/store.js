@@ -106,9 +106,16 @@ const contentSignature = (nodes, edges) =>
   });
 
 const sanitizeLoaded = (nodes) =>
-  nodes.map((n) =>
-    n.type === 'generator' || n.type === 'videogen' ? { ...n, data: { ...n.data, status: 'idle', error: '' } } : n,
-  );
+  (nodes || []).map((n) => {
+    const pos =
+      n?.position && Number.isFinite(Number(n.position.x)) && Number.isFinite(Number(n.position.y))
+        ? { x: Number(n.position.x), y: Number(n.position.y) }
+        : { x: 0, y: 0 };
+    const base = { ...n, position: pos };
+    return base.type === 'generator' || base.type === 'videogen'
+      ? { ...base, data: { ...base.data, status: 'idle', error: '' } }
+      : base;
+  });
 
 /* ---------- 同步前本地完整数据快照备份（localStorage 最多保留 5 份，超配额时自动 IDB 无损兜底） ---------- */
 function readLsBackups() {
@@ -1042,38 +1049,124 @@ export const useStore = create((set, get) => ({
     const { nodes, edges } = get();
     if (!nodes.length) return;
     get().snapshot();
-    const layer = Object.fromEntries(nodes.map((n) => [n.id, 0]));
-    for (let i = 0; i < nodes.length; i++) {
-      let changed = false;
-      for (const e of edges) {
-        if (layer[e.source] === undefined || layer[e.target] === undefined) continue;
-        if (layer[e.target] < layer[e.source] + 1 && layer[e.source] + 1 <= nodes.length) {
-          layer[e.target] = layer[e.source] + 1;
-          changed = true;
+
+    const w = (n) => n.measured?.width ?? n.width ?? 260;
+    const h = (n) => n.measured?.height ?? n.height ?? 220;
+    const nodeMap = new Map(nodes.map((n) => [n.id, n]));
+    const validEdges = edges.filter((e) => nodeMap.has(e.source) && nodeMap.has(e.target));
+
+    // 1. 按无向连线划分连通分支（每组是一条完整的工作流）
+    const adj = new Map(nodes.map((n) => [n.id, []]));
+    for (const e of validEdges) {
+      adj.get(e.source).push(e.target);
+      adj.get(e.target).push(e.source);
+    }
+    const visited = new Set();
+    const groups = [];
+    const singles = [];
+    for (const n of nodes) {
+      if (visited.has(n.id)) continue;
+      const comp = [];
+      const q = [n.id];
+      visited.add(n.id);
+      while (q.length) {
+        const cur = q.shift();
+        comp.push(nodeMap.get(cur));
+        for (const nxt of adj.get(cur) || []) {
+          if (!visited.has(nxt)) {
+            visited.add(nxt);
+            q.push(nxt);
+          }
         }
       }
-      if (!changed) break;
+      if (comp.length > 1) groups.push(comp);
+      else singles.push(comp[0]);
     }
-    const w = (n) => n.measured?.width ?? n.width ?? 260;
-    const h = (n) => n.measured?.height ?? n.height ?? 200;
-    const cols = {};
-    nodes.forEach((n) => (cols[layer[n.id]] ||= []).push(n));
-    const pos = {};
-    let x = 0;
-    const GAP_X = 140, GAP_Y = 48;
-    const colKeys = Object.keys(cols).map(Number).sort((a, b) => a - b);
-    const heights = colKeys.map((k) => cols[k].reduce((s, n) => s + h(n) + GAP_Y, -GAP_Y));
-    const maxH = Math.max(...heights);
-    colKeys.forEach((k, i) => {
-      let y = (maxH - heights[i]) / 2;
-      cols[k].sort((a, b) => a.position.y - b.position.y);
-      for (const n of cols[k]) {
-        pos[n.id] = { x, y };
-        y += h(n) + GAP_Y;
+
+    // 2. 计算每个连通工作流组的组内紧凑相对坐标（左 -> 右分层）
+    const INNER_GAP_X = 90;
+    const INNER_GAP_Y = 32;
+    const groupBlocks = groups.map((comp) => {
+      const compIds = new Set(comp.map((n) => n.id));
+      const compEdges = validEdges.filter((e) => compIds.has(e.source) && compIds.has(e.target));
+      const layer = Object.fromEntries(comp.map((n) => [n.id, 0]));
+      for (let i = 0; i < comp.length; i++) {
+        let changed = false;
+        for (const e of compEdges) {
+          if (layer[e.target] < layer[e.source] + 1 && layer[e.source] + 1 <= comp.length) {
+            layer[e.target] = layer[e.source] + 1;
+            changed = true;
+          }
+        }
+        if (!changed) break;
       }
-      x += Math.max(...cols[k].map(w)) + GAP_X;
+      const cols = {};
+      comp.forEach((n) => (cols[layer[n.id]] ||= []).push(n));
+      const colKeys = Object.keys(cols).map(Number).sort((a, b) => a - b);
+      const colHeights = colKeys.map((k) => cols[k].reduce((s, n) => s + h(n) + INNER_GAP_Y, -INNER_GAP_Y));
+      const maxH = Math.max(...colHeights, 0);
+      const rel = {};
+      let cx = 0;
+      colKeys.forEach((k, idx) => {
+        let cy = (maxH - colHeights[idx]) / 2;
+        cols[k].sort((a, b) => a.position.y - b.position.y);
+        for (const n of cols[k]) {
+          rel[n.id] = { x: cx, y: cy };
+          cy += h(n) + INNER_GAP_Y;
+        }
+        cx += Math.max(...cols[k].map(w)) + INNER_GAP_X;
+      });
+      const blockW = Math.max(0, cx - INNER_GAP_X);
+      const minOrigY = Math.min(...comp.map((n) => n.position.y));
+      const minOrigX = Math.min(...comp.map((n) => n.position.x));
+      return { comp, rel, w: blockW, h: maxH, sortKey: minOrigY * 10000 + minOrigX };
     });
-    set({ nodes: nodes.map((n) => ({ ...n, position: pos[n.id] })) });
+
+    groupBlocks.sort((a, b) => a.sortKey - b.sortKey);
+
+    // 3. 将工作流组按紧凑横向网格排布（而非竖向单列长条）
+    const pos = {};
+    const GROUP_GAP_X = 110;
+    const GROUP_GAP_Y = 72;
+    const targetRowW = Math.max(1600, Math.ceil(Math.sqrt(Math.max(1, groupBlocks.length))) * 760);
+    let gx = 0;
+    let gy = 0;
+    let rowH = 0;
+    for (const blk of groupBlocks) {
+      if (gx > 0 && gx + blk.w > targetRowW) {
+        gx = 0;
+        gy += rowH + GROUP_GAP_Y;
+        rowH = 0;
+      }
+      for (const n of blk.comp) {
+        pos[n.id] = { x: Math.round(gx + blk.rel[n.id].x), y: Math.round(gy + blk.rel[n.id].y) };
+      }
+      gx += blk.w + GROUP_GAP_X;
+      rowH = Math.max(rowH, blk.h);
+    }
+
+    // 4. 将未连线的孤立节点按横向 4 列紧凑网格排布
+    if (singles.length) {
+      singles.sort((a, b) => a.position.y - b.position.y || a.position.x - b.position.x);
+      const SINGLE_COLS = Math.min(5, Math.max(3, Math.ceil(Math.sqrt(singles.length))));
+      const SINGLE_GAP_X = 36;
+      const SINGLE_GAP_Y = 36;
+      let sx = 0;
+      let sy = groupBlocks.length ? gy + rowH + GROUP_GAP_Y : 0;
+      let sRowH = 0;
+      singles.forEach((n, idx) => {
+        if (idx > 0 && idx % SINGLE_COLS === 0) {
+          sx = 0;
+          sy += sRowH + SINGLE_GAP_Y;
+          sRowH = 0;
+        }
+        pos[n.id] = { x: Math.round(sx), y: Math.round(sy) };
+        sx += w(n) + SINGLE_GAP_X;
+        sRowH = Math.max(sRowH, h(n));
+      });
+    }
+
+    set({ nodes: nodes.map((n) => ({ ...n, position: pos[n.id] || n.position })) });
   },
 
   /* ---------- AI ---------- */

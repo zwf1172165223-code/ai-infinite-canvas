@@ -309,6 +309,7 @@ function Canvas() {
         deleteKeyCode=${['Backspace', 'Delete']}
         colorMode="dark"
         defaultEdgeOptions=${{ animated: true }}
+        elevateEdgesOnSelect
         connectionRadius=${30}
         zoomOnDoubleClick=${false}
       >

@@ -4,8 +4,11 @@ html, body, #root { margin:0; height:100%; background:var(--bg); color:var(--txt
 .boot { position:absolute; inset:0; display:grid; place-items:center; color:var(--mut); }
 .canvas-wrap { position:absolute; inset:0; }
 .react-flow { --xy-background-color: var(--bg); background:var(--bg); }
-.react-flow__edge-path { stroke:#6d6f86; stroke-width:2; }
-.react-flow__edge.selected .react-flow__edge-path { stroke:var(--acc); }
+.react-flow__edges { z-index: 2 !important; pointer-events: none; }
+.react-flow__edge { pointer-events: visibleStroke; }
+.react-flow__node.selected { z-index: 10 !important; }
+.react-flow__edge-path { stroke:#8b90b0; stroke-width:2.2; }
+.react-flow__edge:hover .react-flow__edge-path, .react-flow__edge.selected .react-flow__edge-path { stroke:var(--acc); stroke-width:2.6; }
 .react-flow__connectionline path { stroke:var(--acc); stroke-width:2; }
 .react-flow__handle { width:12px; height:12px; background:#1b1d26; border:2px solid #9aa0b5; }
 .react-flow__handle:hover, .react-flow__handle.connectingfrom { border-color:var(--acc); background:var(--acc); }
